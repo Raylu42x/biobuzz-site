@@ -198,5 +198,5 @@ If a Team Update changes the values, edit `ITEMS` and `compute()` in `public/sco
 
 ## License
 
-[MIT](LICENSE). Other FTC teams are welcome to use it, change it and share it. Source:
+[MIT](LICENSE), by FTC Team 35751 Toplight Robotics. Other FTC teams are welcome to use it, change it and share it. Source:
 https://github.com/Raylu42x/biobuzz-site
