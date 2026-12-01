@@ -1,0 +1,571 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0c09">
+<title>BIOBUZZ Timer</title>
+<link rel="stylesheet" href="/common.css">
+<style>
+  :root {
+    --bg: #0d0c09;
+    --panel: #181610;
+    --line: #2d2a20;
+    --text: #f4efe2;
+    --muted: #8d8570;
+    --honey: #ffc72c;
+    --auto: #5ac8fa;
+    --trans: #8d8570;
+    --teleop: #ffc72c;
+    --endgame: #ff453a;
+    --flowers: #ff9f0a;
+    --accent: var(--honey);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: env(safe-area-inset-top) 16px env(safe-area-inset-bottom);
+    -webkit-tap-highlight-color: transparent;
+  }
+  body::before { /* faint honeycomb */
+    content: ""; position: fixed; inset: 0; pointer-events: none; opacity: .5;
+    background-image:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='100'%3E%3Cpath d='M28 66L0 50V16L28 0l28 16v34zM28 100L0 84V66m56 18L28 100' fill='none' stroke='%23211e15' stroke-width='2'/%3E%3C/svg%3E");
+  }
+  body[data-phase="auto"]    { --accent: var(--auto); }
+  body[data-phase="trans"]   { --accent: var(--trans); }
+  body[data-phase="teleop"]  { --accent: var(--teleop); }
+  body[data-phase="endgame"] { --accent: var(--flowers); }
+  body.final { --accent: var(--endgame); }
+  body[data-phase="done"], body[data-phase="aborted"] { --accent: var(--endgame); }
+
+  .wrap { position: relative; max-width: 960px; margin: 0 auto; padding-bottom: 32px; }
+
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 0; }
+  .brand { font-weight: 800; letter-spacing: .14em; font-size: 1.15rem; color: var(--honey); }
+  .brand small { color: var(--muted); font-weight: 600; letter-spacing: .1em; margin-left: 8px; font-size: .75rem; }
+  .spacer { flex: 1; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--endgame); }
+  .dot.on { background: #32d74b; }
+  .conn { font-size: .78rem; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+
+  nav { display: flex; gap: 6px; border-bottom: 1px solid var(--line); margin-bottom: 18px; }
+  nav button {
+    background: none; border: 0; color: var(--muted); font: inherit; font-weight: 700;
+    padding: 10px 16px; cursor: pointer; border-bottom: 3px solid transparent; margin-bottom: -1px;
+  }
+  nav button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--honey); }
+
+  .stage {
+    border: 2px solid var(--accent); border-radius: 20px; background: var(--panel);
+    padding: 22px 16px 20px; text-align: center; transition: border-color .2s;
+  }
+  body.final .stage { animation: pulse 1s steps(1) infinite; }
+  @keyframes pulse { 50% { background: #2a100e; } }
+  .phase { font-weight: 800; letter-spacing: .3em; font-size: clamp(.9rem, 3vw, 1.4rem); color: var(--accent); text-transform: uppercase; }
+  .time {
+    font-family: "SF Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace; font-weight: 800;
+    font-variant-numeric: tabular-nums; line-height: 1; margin: 10px 0 6px;
+    font-size: clamp(5rem, 26vw, 15rem); color: var(--text);
+  }
+  .total { color: var(--muted); font-size: clamp(.85rem, 2.4vw, 1.1rem); }
+  .total b { color: var(--text); font-variant-numeric: tabular-nums; }
+
+  .bar { display: flex; gap: 4px; margin-top: 20px; height: 12px; }
+  .seg { background: var(--line); border-radius: 6px; overflow: hidden; }
+  .seg i { display: block; height: 100%; width: 0; background: var(--c); }
+
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+  .btn {
+    flex: 1 1 120px; font: inherit; font-weight: 800; font-size: 1.05rem; letter-spacing: .05em;
+    padding: 16px 12px; border-radius: 14px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--text); cursor: pointer; min-height: 56px;
+  }
+  .btn:disabled { opacity: .3; cursor: not-allowed; }
+  .btn.go { background: var(--honey); color: #1a1500; border-color: var(--honey); }
+  .btn.warn { color: var(--endgame); border-color: #5a2420; }
+  .btn.small { flex: 0 0 auto; padding: 8px 14px; font-size: .9rem; min-height: 0; border-radius: 10px; }
+  .btn.on { border-color: var(--honey); color: var(--honey); }
+  .btn[data-armed] { background: var(--endgame); border-color: var(--endgame); color: #fff; font-size: .85rem; }
+
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 14px; }
+  .row .label { color: var(--muted); font-size: .85rem; margin-right: 4px; }
+
+  /* events */
+  .events { display: grid; gap: 12px; }
+  .ev {
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px;
+  }
+  .ev.next { border-color: var(--honey); }
+  .ev .name { font-weight: 800; font-size: 1.15rem; }
+  .ev .when { color: var(--muted); font-size: .85rem; }
+  .ev .info { flex: 1 1 200px; }
+  .ev .cd { font-family: "SF Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace; font-weight: 800; font-size: clamp(1.4rem, 5vw, 2.2rem); font-variant-numeric: tabular-nums; color: var(--honey); }
+  .ev.past .cd { color: var(--muted); }
+  .ev .x { background: none; border: 0; color: var(--muted); font-size: 1.3rem; cursor: pointer; padding: 4px 8px; }
+  .empty { color: var(--muted); text-align: center; padding: 28px 0; }
+  form.add { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+  form.add input {
+    flex: 1 1 180px; font: inherit; padding: 12px; border-radius: 10px; color: var(--text);
+    background: var(--panel); border: 1px solid var(--line); color-scheme: dark;
+  }
+  form.add .btn { flex: 0 0 auto; }
+
+  [hidden] { display: none !important; }
+  .sitenav { margin: 0 -16px; }
+
+  .vol { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .85rem; }
+  .vol input { accent-color: var(--honey); width: 120px; }
+
+  /* display mode: just the clock, edge to edge; controls slide in when you hover the bottom */
+  .display-only { display: none; }
+  body.display .display-only { display: block; }
+  body.display header, body.display nav, body.display .row { display: none; }
+  body.display .wrap { max-width: none; }
+  body.display .time { font-size: min(36vw, 55vh); }
+  body.display .stage { border-width: 6px; min-height: calc(100vh - 32px); margin-top: 16px; display: flex; flex-direction: column; justify-content: center; }
+  body.display .controls {
+    position: fixed; left: 0; right: 0; bottom: 0; margin: 0; z-index: 10;
+    padding: 70px 16px calc(16px + env(safe-area-inset-bottom)); /* tall invisible strip = the hover zone */
+    background: linear-gradient(transparent, rgba(13, 12, 9, .94) 50%);
+    opacity: 0; transition: opacity .2s;
+  }
+  body.display .controls:hover, body.display .controls:has(:focus-visible), body.display.show-controls .controls { opacity: 1; }
+  /* touch screens can't hover: tap the clock to show the bar, and hidden buttons can't be hit by accident */
+  @media (hover: none) { body.display:not(.show-controls) .controls .btn { pointer-events: none; } }
+  body.display.idle-cursor, body.display.idle-cursor * { cursor: none; }
+
+  @media (prefers-reduced-motion: reduce) { body.final .stage { animation: none; } }
+</style>
+</head>
+<body data-phase="auto">
+<script src="/sync.js"></script>
+<div class="wrap">
+  <header>
+    <div class="brand" id="team">BIOBUZZ<small>FTC</small></div>
+    <div class="spacer"></div>
+    <div class="conn"><span class="dot" id="dot"></span><span id="connText">connecting</span></div>
+  </header>
+
+  <nav role="tablist">
+    <button role="tab" id="tab-match" aria-selected="true">Match</button>
+    <button role="tab" id="tab-events" aria-selected="false">Events</button>
+  </nav>
+
+  <section id="match">
+    <div class="stage">
+      <div class="phase" id="phase">Ready</div>
+      <div class="time" id="time">0:30</div>
+      <div class="total">Match remaining <b id="total">2:38</b></div>
+      <div class="bar" id="bar"></div>
+    </div>
+
+    <div class="controls">
+      <button class="btn go" id="start">START</button>
+      <button class="btn" id="pause">PAUSE</button>
+      <button class="btn warn" id="abort">ABORT</button>
+      <button class="btn" id="reset">RESET</button>
+      <button class="btn display-only" id="dSound">Sound off</button>
+      <button class="btn display-only" id="fullscreen">Fullscreen</button>
+      <button class="btn display-only" id="exitDisplay">Exit display</button>
+    </div>
+
+    <div class="row">
+      <span class="label">Format</span>
+      <button class="btn small" data-mode="full">Full match</button>
+      <button class="btn small" data-mode="auto">Auto only</button>
+      <button class="btn small" data-mode="teleop">Teleop only</button>
+    </div>
+    <div class="row">
+      <span class="label">This device</span>
+      <button class="btn small" id="sound">Sound off</button>
+      <label class="vol">Volume <input type="range" id="volume" min="0" max="100" step="5"></label>
+      <button class="btn small" id="enterDisplay">Display mode</button>
+    </div>
+  </section>
+
+  <section id="events" hidden>
+    <div class="events" id="evList"></div>
+    <form class="add" id="evForm">
+      <input id="evName" placeholder="Event name (e.g. League Meet 1)" required maxlength="60">
+      <input id="evAt" type="datetime-local" required>
+      <button class="btn go" type="submit">Add</button>
+    </form>
+  </section>
+</div>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const isDisplay = () => document.body.classList.contains('display');
+document.body.classList.toggle('display', new URLSearchParams(location.search).has('display'));
+
+// ---- match structure -------------------------------------------------------
+const SEG = {
+  full:   [['auto', 'Autonomous', 30], ['trans', 'Transition', 8], ['teleop', 'Teleop', 120]],
+  auto:   [['auto', 'Autonomous', 30]],
+  teleop: [['teleop', 'Teleop', 120]],
+};
+const ENDGAME_MS = 60000; // BIOBUZZ: FLOWERS open and all NECTAR can enter with 1:00 left (manual 10.1, G410)
+const FINAL_MS = 10000; // last 10 s of the match: red + flashing
+const COLOR = { auto: 'var(--auto)', trans: 'var(--trans)', teleop: 'var(--teleop)', endgame: 'var(--flowers)', final: 'var(--endgame)' };
+
+// bar shows teleop split into teleop + flowers open + final 10 s
+const barParts = (mode) => SEG[mode].flatMap(([k, , d]) =>
+  k === 'teleop' ? [['teleop', d - ENDGAME_MS / 1000], ['endgame', (ENDGAME_MS - FINAL_MS) / 1000], ['final', FINAL_MS / 1000]] : [[k, d]]);
+
+function compute(mode, el) {
+  const segs = SEG[mode];
+  const total = segs.reduce((n, s) => n + s[2] * 1000, 0);
+  let start = 0;
+  for (const [key, label, d] of segs) {
+    const ms = d * 1000;
+    if (el < start + ms) {
+      const left = start + ms - el;
+      const endgame = key === 'teleop' && left <= ENDGAME_MS;
+      return { key: endgame ? 'endgame' : key, label: endgame ? 'Flowers open' : label, left, totalLeft: total - el, total, segStart: start };
+    }
+    start += ms;
+  }
+  return { key: 'done', label: 'Match over', left: 0, totalLeft: 0, total, segStart: start };
+}
+
+const fmt = (ms) => {
+  const s = Math.ceil(ms / 1000);
+  return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+};
+
+// ---- clock sync ------------------------------------------------------------
+let offset = 0; // serverTime - localTime
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const serverNow = () => Date.now() + offset;
+
+async function syncClock() {
+  let best = null;
+  for (let i = 0; i < 6; i++) {
+    try {
+      const t0 = performance.now(), w0 = Date.now();
+      const j = await (await fetch('/api/time', { cache: 'no-store' })).json();
+      const rtt = performance.now() - t0;
+      const off = j.now - (w0 + rtt / 2);
+      if (!best || rtt < best.rtt) best = { rtt, off };
+    } catch {}
+    await sleep(120);
+  }
+  if (best) offset = best.off;
+}
+syncClock();
+setInterval(syncClock, 20000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncClock(); });
+
+// ---- shared state ----------------------------------------------------------
+let S = { mode: 'full', status: 'idle', base: 0, since: null, events: [], team: 'BIOBUZZ' };
+let prevKey = null;
+
+function elapsed() {
+  return S.status === 'running' ? S.base + (serverNow() - S.since) : S.base;
+}
+
+function connect() {
+  const es = new EventSource('/events');
+  es.onopen = () => { $('dot').classList.add('on'); $('connText').textContent = 'synced'; };
+  es.onerror = () => { $('dot').classList.remove('on'); $('connText').textContent = 'reconnecting'; };
+  es.onmessage = (m) => {
+    const next = JSON.parse(m.data);
+    if (S.status === 'idle' && next.status === 'running' && next.base === 0) beep('start');
+    if (S.status !== 'aborted' && next.status === 'aborted') beep('abort');
+    S = next;
+    prevKey = null; // resync phase tracking without replaying a sound
+    renderStatic();
+  };
+}
+connect();
+
+async function send(action, retried) {
+  const pin = localStorage.getItem('pin') || '';
+  const r = await fetch('/api/action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Pin': pin },
+    body: JSON.stringify(action),
+  });
+  if (r.status === 403 && !retried) {
+    const p = prompt('Control PIN');
+    if (p !== null) { localStorage.setItem('pin', p); return send(action, true); }
+  }
+}
+
+// ---- sound -----------------------------------------------------------------
+let ctx = null, master = null;
+let soundOn = localStorage.getItem('sound') === '1';
+let volume = Number(localStorage.getItem('volume') ?? 50);
+
+// real sounds dropped in ./sounds override the synthesized tones of the same name
+const buffers = {};
+async function loadSounds() {
+  try {
+    for (const f of await (await fetch('/api/sounds')).json()) {
+      const data = await (await fetch('/sounds/' + f)).arrayBuffer();
+      buffers[f.split('.')[0]] = await ctx.decodeAudioData(data);
+    }
+  } catch {}
+}
+
+function unlock() {
+  if (!ctx) {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    // everything goes through one volume knob and a low-pass that takes the shrill edge off
+    const soften = ctx.createBiquadFilter();
+    soften.type = 'lowpass'; soften.frequency.value = 3500;
+    master = ctx.createGain();
+    master.connect(soften).connect(ctx.destination);
+    applyVolume();
+    loadSounds();
+  }
+  if (ctx.state === 'suspended') ctx.resume();
+}
+const applyVolume = () => { if (master) master.gain.value = (volume / 100) ** 2; }; // squared feels linear to the ear
+
+// soft bell: sine plus a quiet octave, quick attack, smooth exponential fade (no square/sawtooth buzz)
+function chime(freq, at, dur = 1.2, vol = 0.35) {
+  const t = ctx.currentTime + at;
+  for (const [mult, v] of [[1, vol], [2, vol * 0.2]]) {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = 'sine'; o.frequency.value = freq * mult;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(v, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur / mult);
+    o.connect(g).connect(master);
+    o.start(t); o.stop(t + dur + 0.05);
+  }
+}
+
+const C4 = 262, E4 = 330, G4 = 392, A4 = 440, C5 = 523, E5 = 659, G5 = 784;
+function beep(kind) {
+  if (!soundOn || !ctx) return;
+  if (buffers[kind]) {
+    const src = ctx.createBufferSource();
+    src.buffer = buffers[kind];
+    src.connect(master);
+    src.start();
+    return;
+  }
+  switch (kind) {
+    case 'start':                                                              // rising C major arpeggio
+    case 'teleop':  chime(C5, 0, .9); chime(E5, .16, .9); chime(G5, .32, 1.6); break;
+    case 'tick':    chime(A4 * 2, 0, .25, .22); break;                         // short soft tick
+    case 'trans':   chime(G4, 0, 1.4); chime(E4, .3, 1.8); break;              // auto ended: falling pair
+    case 'endgame': for (let i = 0; i < 3; i++) chime(E5, i * .35, .8, .3); break; // flowers open
+    case 'done':    chime(C5, 0, 2.5); chime(G4, .25, 2.5); chime(C4, .5, 3); break; // falling chord
+    case 'abort':   for (let i = 0; i < 2; i++) { chime(A4, i * .6, .6); chime(E4 * 1.2, i * .6 + .25, .6); } break;
+  }
+}
+
+function renderSound() {
+  for (const id of ['sound', 'dSound']) {
+    $(id).textContent = soundOn ? 'Sound on' : 'Sound off';
+    $(id).classList.toggle('on', soundOn);
+  }
+  $('volume').value = volume;
+}
+$('sound').onclick = $('dSound').onclick = () => {
+  soundOn = !soundOn;
+  localStorage.setItem('sound', soundOn ? '1' : '0');
+  if (soundOn) { unlock(); beep('start'); }
+  renderSound();
+};
+$('volume').oninput = () => {
+  volume = Number($('volume').value);
+  localStorage.setItem('volume', String(volume));
+  applyVolume();
+};
+$('volume').onchange = () => { if (soundOn) { unlock(); beep('tick'); } };
+// a device that had sound on last time still needs one tap to unlock audio
+document.addEventListener('pointerdown', () => { if (soundOn) unlock(); });
+renderSound();
+
+// ---- render ----------------------------------------------------------------
+function renderStatic() {
+  $('team').firstChild.textContent = S.team;
+  const idle = S.status === 'idle';
+  $('start').textContent = S.status === 'paused' ? 'RESUME' : 'START';
+  $('start').disabled = !(idle || S.status === 'paused');
+  $('pause').disabled = S.status !== 'running';
+  $('abort').disabled = !(S.status === 'running' || S.status === 'paused');
+  $('reset').disabled = idle;
+  document.querySelectorAll('[data-mode]').forEach((b) => {
+    b.classList.toggle('on', b.dataset.mode === S.mode);
+    b.disabled = !idle;
+  });
+  $('bar').innerHTML = barParts(S.mode).map(([k, d]) =>
+    `<div class="seg" style="flex:${d};--c:${COLOR[k]}"><i></i></div>`).join('');
+}
+
+let lastTickSec = null;
+function frame() {
+  const el = elapsed();
+  const c = compute(S.mode, el);
+  const aborted = S.status === 'aborted';
+  const key = aborted ? 'aborted' : c.key;
+
+  document.body.dataset.phase = key;
+  document.body.classList.toggle('final', !aborted && c.key === 'endgame' && c.left <= FINAL_MS);
+  $('phase').textContent = aborted ? 'Aborted' : S.status === 'paused' ? c.label + ' · paused' : (S.status === 'idle' ? 'Ready · ' + c.label : c.label);
+  $('time').textContent = fmt(c.left);
+  $('total').textContent = fmt(c.totalLeft);
+  document.title = `${fmt(c.left)} ${S.team}`;
+
+  // progress fills
+  const segEls = $('bar').children;
+  let t = 0;
+  barParts(S.mode).forEach(([, d], i) => {
+    const ms = d * 1000;
+    const p = Math.min(1, Math.max(0, (el - t) / ms));
+    if (segEls[i]) segEls[i].firstChild.style.width = (p * 100) + '%';
+    t += ms;
+  });
+
+  // sounds on phase boundaries / last 3 seconds, only while running
+  if (S.status === 'running') {
+    if (prevKey && key !== prevKey) {
+      beep(key === 'trans' ? 'trans' : key === 'teleop' ? 'teleop' : key === 'endgame' ? 'endgame' : key === 'done' ? 'done' : '');
+    }
+    const sec = Math.ceil(c.left / 1000);
+    if (sec !== lastTickSec && sec >= 1 && sec <= 3 && (c.key === 'auto' || c.key === 'endgame')) beep('tick');
+    lastTickSec = sec;
+  }
+  prevKey = key;
+  renderEvents();
+  requestAnimationFrame(frame);
+}
+
+// ---- events ----------------------------------------------------------------
+function countdown(e, now) {
+  const diff = new Date(e.at) - now;
+  const a = Math.abs(diff) / 1000;
+  const d = Math.floor(a / 86400), h = Math.floor(a % 86400 / 3600), m = Math.floor(a % 3600 / 60), s = Math.floor(a % 60);
+  return (diff <= 0 ? '+ ' : '') + (d ? d + 'd ' : '') + [h, m, s].map((n) => String(n).padStart(2, '0')).join(':');
+}
+
+function renderEvents() {
+  if ($('events').hidden) return;
+  const now = serverNow();
+  const list = S.events;
+  const next = list.findIndex((e) => new Date(e.at) > now);
+  const box = $('evList');
+  const key = list.map((e) => e.id).join() + '|' + next;
+  if (box.dataset.key !== key) {
+    box.dataset.key = key;
+    box.innerHTML = list.map((e, i) => `<div class="ev ${i === next ? 'next' : ''} ${i < next || next < 0 ? 'past' : ''}" data-id="${e.id}">
+      <div class="info"><div class="name"></div><div class="when">${new Date(e.at).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</div></div>
+      <div class="cd"></div>
+      <button class="x" title="Remove" aria-label="Remove">✕</button>
+    </div>`).join('') || '<div class="empty">No events yet. Add the next competition below.</div>';
+    box.querySelectorAll('.ev').forEach((el, i) => { el.querySelector('.name').textContent = list[i].name; });
+  }
+  box.querySelectorAll('.ev .cd').forEach((el, i) => { el.textContent = countdown(list[i], now); });
+}
+
+$('evList').addEventListener('click', (e) => {
+  const btn = e.target.closest('.x');
+  if (!btn) return;
+  const ev = btn.closest('.ev');
+  if (confirm('Remove "' + ev.querySelector('.name').textContent + '" for everyone?')) send({ type: 'removeEvent', id: ev.dataset.id });
+});
+$('evForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  send({ type: 'addEvent', name: $('evName').value, at: $('evAt').value });
+  e.target.reset();
+});
+
+// ---- ui wiring -------------------------------------------------------------
+function showTab(name) {
+  for (const n of ['match', 'events']) {
+    $(n).hidden = n !== name;
+    $('tab-' + n).setAttribute('aria-selected', String(n === name));
+  }
+  $('evList').dataset.key = '';
+  try { sessionStorage.setItem('tab', name); } catch {}
+}
+$('tab-match').onclick = () => showTab('match');
+$('tab-events').onclick = () => showTab('events');
+try { if (!isDisplay() && sessionStorage.getItem('tab') === 'events') showTab('events'); } catch {}
+
+// ---- display mode + fullscreen ---------------------------------------------
+const root = document.documentElement;
+const fsSupported = !!(root.requestFullscreen || root.webkitRequestFullscreen);
+const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+function setFullscreen(on) {
+  try {
+    if (on && !fsElement()) (root.requestFullscreen || root.webkitRequestFullscreen).call(root)?.catch?.(() => {});
+    if (!on && fsElement()) (document.exitFullscreen || document.webkitExitFullscreen).call(document)?.catch?.(() => {});
+  } catch {}
+}
+function renderFullscreen() { $('fullscreen').textContent = fsElement() ? 'Exit fullscreen' : 'Fullscreen'; }
+document.addEventListener('fullscreenchange', renderFullscreen);
+document.addEventListener('webkitfullscreenchange', renderFullscreen);
+$('fullscreen').hidden = !fsSupported; // iPhone Safari can't fullscreen a page
+// in the split screen: always display mode, no Exit display, and Fullscreen makes the whole split screen fullscreen
+if (Sync.embedded) { $('exitDisplay').hidden = true; $('enterDisplay').hidden = true; }
+
+function setDisplay(on) {
+  document.body.classList.toggle('display', on);
+  document.body.classList.remove('show-controls');
+  history.replaceState(null, '', on ? '?display' : location.pathname);
+  if (on) showTab('match');
+  setFullscreen(on); // called straight from the click, so the browser allows it
+}
+$('enterDisplay').onclick = () => setDisplay(true);
+$('exitDisplay').onclick = () => setDisplay(false);
+$('fullscreen').onclick = () => (Sync.embedded ? Sync.toggleFullscreen() : setFullscreen(!fsElement()));
+
+// opened as /timer?display (a TV bookmark): browsers only allow fullscreen after a click, so the first click does it
+let fsOnFirstClick = isDisplay() && !Sync.embedded;
+document.addEventListener('click', (e) => {
+  if (fsOnFirstClick && isDisplay() && !e.target.closest('.controls')) setFullscreen(true);
+  fsOnFirstClick = false;
+});
+// touch screens: tap the clock to show / hide the control bar
+$('match').addEventListener('click', (e) => {
+  if (isDisplay() && !e.target.closest('.controls, button')) document.body.classList.toggle('show-controls');
+});
+// hide the mouse pointer over the clock when it hasn't moved for a few seconds
+let idleTimer = null;
+document.addEventListener('mousemove', () => {
+  document.body.classList.remove('idle-cursor');
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => document.body.classList.add('idle-cursor'), 2500);
+});
+renderFullscreen();
+
+$('start').onclick = () => send({ type: 'start' });
+$('pause').onclick = () => send({ type: 'pause' });
+// two-tap confirm inside the button: a confirm() popup would kick the page out of fullscreen
+function armed(btn, label, action) {
+  if (btn.dataset.armed) {
+    clearTimeout(btn._t); delete btn.dataset.armed; btn.textContent = btn.dataset.label;
+    return action();
+  }
+  btn.dataset.label = btn.textContent; btn.dataset.armed = '1'; btn.textContent = label;
+  btn._t = setTimeout(() => { delete btn.dataset.armed; btn.textContent = btn.dataset.label; }, 3000);
+}
+$('abort').onclick = () => armed($('abort'), 'TAP AGAIN TO ABORT', () => send({ type: 'abort' }));
+$('reset').onclick = () => S.status === 'idle' ? send({ type: 'reset' }) : armed($('reset'), 'TAP AGAIN TO RESET', () => send({ type: 'reset' }));
+document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => send({ type: 'mode', mode: b.dataset.mode }); });
+
+document.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' && e.target === document.body && !isDisplay()) {
+    e.preventDefault();
+    send({ type: S.status === 'running' ? 'pause' : 'start' });
+  }
+  if (e.key === 'f' && isDisplay() && fsSupported) Sync.embedded ? Sync.toggleFullscreen() : setFullscreen(!fsElement());
+});
+
+renderStatic();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

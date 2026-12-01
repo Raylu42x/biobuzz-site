@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BIOBUZZ Shot Tracker v2</title>
+<meta name="theme-color" content="#0d0c09">
+<link rel="stylesheet" href="/common.css">
+<!--
+  Shot Tracker v2: instead of a key per outcome, click on a drawing of the up CELL (the shooter's view) where each ball
+  went. Hold to grow a circle when you're not sure exactly where ("somewhere in here"). The press is stamped when you
+  press DOWN, like v1, so join_shots.py lines it up the same way. The outcome (in / far / near / left / right, close /
+  off / way off) is worked out from where you clicked, and the CSV adds x_in, y_in, r_in: inches from the middle of the
+  opening (x right, y up) and the circle's radius.
+  Drawing: the CELL's red rim from manual fig 9-11, a "house" shape: flat side 20 in wide, straight sides 7.61 in,
+  point 14 in from the flat side; ball 5.6 in. Around it, dim: the rest of the HIVE Structure as seen from the
+  robot (Section 9 TU06, fig 9-10): the down CELL below, the blue HIVE beside it, the AprilTag cluster underneath.
+  It's a picture for estimating by eye, not a measured view.
+-->
+<style>
+  :root {
+    --bg: #0d0c09; --panel: #181610; --text: #f4efe2; --muted: #8d8570; --line: #2d2a20; --honey: #ffc72c; --rim: #e5383b;
+    --hit: #1f9d55; --over: #d6336c; --under: #e8890c; --side: #2a7de1; --dud: #6b6656; --airball: #7c3aed; --misfire: #3a372c;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html { touch-action: manipulation; } /* no double-tap zoom when tapping fast */
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
+  body::before {
+    content: ""; position: fixed; inset: 0; pointer-events: none; opacity: .5; z-index: -1;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='100'%3E%3Cpath d='M28 66L0 50V16L28 0l28 16v34zM28 100L0 84V66m56 18L28 100' fill='none' stroke='%23211e15' stroke-width='2'/%3E%3C/svg%3E");
+  }
+  header { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0; font-size: 1.1rem; font-weight: 800; letter-spacing: .14em; color: var(--honey); }
+  .muted { color: var(--muted); }
+  .spacer { flex: 1; }
+  button { font: inherit; font-weight: 700; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 14px; cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  button.on { border-color: var(--honey); color: var(--honey); }
+  #saveRepo { background: var(--honey); color: #1a1500; border-color: var(--honey); }
+  #clear.armed { background: var(--over); color: #fff; border-color: var(--over); }
+  input { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+
+  .board { display: grid; grid-template-columns: minmax(0, 1fr) 220px; gap: 16px; align-items: start; }
+  @media (max-width: 760px) { .board { grid-template-columns: minmax(0, 1fr); } }
+  .target { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 8px; }
+  svg#hive { display: block; width: 100%; height: auto; max-height: 70vh; touch-action: none; user-select: none; cursor: crosshair; }
+  .side { display: grid; gap: 10px; }
+  .key { border: none; border-radius: 14px; padding: 14px 8px; color: #fff; font-size: 16px; font-weight: 800; letter-spacing: .04em; text-align: center; }
+  .key small { display: block; font-weight: 400; font-size: 12px; opacity: 0.9; margin-top: 2px; }
+  .key:active, .key.flash { transform: scale(0.96); filter: brightness(1.2); }
+  .dud { background: var(--dud); } .airball { background: var(--airball); } .misfire { background: var(--misfire); }
+  .readout { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px; min-height: 64px; }
+  .readout b { font-size: 1.1rem; }
+  .seg { display: flex; gap: 6px; }
+  .seg button { flex: 1; padding: 6px 8px; font-size: .85rem; }
+
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+  .card h2 { margin: 0 0 8px; font-size: .85rem; letter-spacing: .2em; text-transform: uppercase; color: var(--muted); }
+  .card a { color: var(--honey); }
+  .big { font-family: "SF Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace; font-size: 40px; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--honey); }
+  .row { display: flex; flex-wrap: wrap; gap: 16px; align-items: baseline; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; font-size: 13px; }
+  .tablewrap { overflow-x: auto; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { padding: 2px 9px; border-radius: 10px; color: #fff; font-size: 13px; }
+  .current { outline: 2px solid var(--honey); outline-offset: -2px; }
+  #saved:empty::after { content: "No logs saved yet."; color: var(--muted); }
+</style>
+</head>
+<body>
+<script src="/sync.js"></script>
+<header>
+  <h1>Shot Tracker v2</h1>
+  <span class="muted" id="clock"></span>
+  <span class="spacer"></span>
+  <label>Spot <input id="label" size="18" placeholder="e.g. 45° 59 in 2650"></label>
+  <button id="newSpot" title="N">New spot (N)</button>
+  <button id="undo" title="Backspace">Undo (⌫)</button>
+  <button id="export">Export CSV</button>
+  <button id="saveRepo">Save to repo</button>
+  <button id="clear">Clear</button>
+</header>
+<main>
+  <div class="board">
+    <div class="target">
+      <!-- inches, shooter's view of the up CELL: x right, y down in SVG (the CSV flips y so up is +) -->
+      <svg id="hive" viewBox="-22 -17 44 36" aria-label="Click where the ball went">
+        <rect x="-22" y="-17" width="44" height="36" fill="#100f0b"/>
+        <!-- the rest of the HIVE Structure as the shooter sees it (manual fig 9-10, end view), dim: the down CELL
+             below, the blue HIVE 25.5 in to the side, the post and the AprilTag cluster under our CELL -->
+        <g id="backdrop" pointer-events="none" opacity=".55">
+          <rect x="-.9" y="7" width="1.8" height="13" fill="#56524a"/>
+          <polygon id="redDown" fill="#0d0c0a" stroke="#7a2a2a" stroke-width=".7" stroke-linejoin="round"/>
+          <polygon id="blueUp" fill="#0c0d12" stroke="#2f55b8" stroke-width=".7" stroke-linejoin="round"/>
+          <polygon id="blueDown" fill="#0c0d12" stroke="#24418c" stroke-width=".7" stroke-linejoin="round"/>
+          <rect x="-9.4" y="7.6" width="18.8" height="2.9" rx=".3" fill="#cfcbbf"/>
+          <g fill="#111"><rect x="-8.7" y="8" width="2.2" height="2.2"/><rect x="-6.1" y="8" width="2.2" height="2.2"/>
+            <rect x="3.9" y="8" width="2.2" height="2.2"/><rect x="6.5" y="8" width="2.2" height="2.2"/></g>
+          <rect x="-.9" y="7.6" width="1.8" height="2.9" fill="#56524a"/>
+        </g>
+        <!-- zone names -->
+        <g pointer-events="none" fill="#6b6553" stroke="#100f0b" stroke-width=".5" paint-order="stroke" font-size="1.7" font-weight="700" text-anchor="middle" letter-spacing=".2">
+          <text x="0" y="-14.8">HIGH · LONG · OVER</text>
+          <text x="0" y="18.3">LOW · SHORT · UNDER</text>
+          <text x="-20" y=".6" transform="rotate(-90 -20 0)">LEFT</text>
+          <text x="20" y=".6" transform="rotate(90 20 0)">RIGHT</text>
+        </g>
+        <!-- past this dashed line = airball; then our CELL with its red rim (and the bottom rim seen through) -->
+        <polygon id="airLine" fill="none" stroke="#2f2b20" stroke-width=".2" stroke-dasharray=".8 .6"/>
+        <polygon id="cellFill" fill="#0a0a08"/>
+        <g id="dots"></g>
+        <circle id="live" r="0" fill="rgba(255,199,44,.18)" stroke="var(--honey)" stroke-width=".3"/>
+        <!-- rim drawn last: it stays visible however many balls are marked -->
+        <g pointer-events="none" stroke-linejoin="round" fill="none">
+          <polygon id="inner" stroke="#6e2022" stroke-width=".35"/>
+          <polygon id="opening" stroke="var(--rim)" stroke-width="1" stroke-opacity=".9"/>
+        </g>
+        <!-- scale: 20 in across, and the ball -->
+        <g stroke="#5d5747" stroke-width=".2" fill="#5d5747" font-size="1.2" text-anchor="middle">
+          <line x1="-10" y1="-10.8" x2="10" y2="-10.8"/><line x1="-10" y1="-11.4" x2="-10" y2="-10.2"/><line x1="10" y1="-11.4" x2="10" y2="-10.2"/>
+          <text x="0" y="-11.4" stroke="none">20 in</text>
+          <circle cx="-16" cy="9" r="2.8" fill="none" stroke-dasharray=".6 .5"/>
+          <text x="-16" y="13.1" stroke="none">ball 5.6 in</text>
+        </g>
+      </svg>
+    </div>
+    <div class="side">
+      <div class="readout" id="readout"><span class="muted">Click where each ball went. <b>Hold</b> to grow the circle if you're not sure exactly where.</span></div>
+      <button class="key airball" data-o="airball">AIRBALL<small>missed the whole hive · A</small></button>
+      <button class="key dud" data-o="dud">DUD<small>barely left · D</small></button>
+      <button class="key misfire" data-o="misfire">MISFIRE<small>fired, nobody shooting · M</small></button>
+      <div>
+        <div class="muted" style="font-size:.85rem;margin-bottom:4px">Dots on the drawing</div>
+        <div class="seg"><button data-show="spot" class="on">This spot</button><button data-show="last">Last 10</button><button data-show="all">All</button></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card row">
+    <div><div class="muted">This spot</div><div class="big" id="spotPct">-</div><div class="muted" id="spotCount"></div></div>
+    <div><div class="muted">Whole session</div><div class="big" id="allPct">-</div><div class="muted" id="allCount"></div></div>
+    <div style="flex:1;min-width:240px"><div class="muted">Last balls (newest last)</div><div class="chips" id="last"></div></div>
+  </div>
+  <div class="card tablewrap">
+    <table>
+      <thead><tr><th>Spot</th><th>Label</th><th>Balls</th><th>In</th><th>%</th><th>Far rim</th><th>Near rim</th><th>Left</th><th>Right</th><th>Way off</th><th>Airball</th><th>Dud</th><th>Misfire</th><th>Avg miss</th></tr></thead>
+      <tbody id="spots"></tbody>
+    </table>
+  </div>
+  <div class="card" id="savedCard">
+    <h2>Saved in the repo <span class="muted" style="font-weight:400">(logs/)</span></h2>
+    <div class="tablewrap"><table><tbody id="saved"></tbody></table></div>
+  </div>
+  <p class="muted">The drawing is the up CELL as the shooter sees it. Inside the red rim = <b>in</b>; outside, the nearest
+    rim says <b>far</b> (high), <b>near</b> (low), <b>left</b> or <b>right</b>, and the distance past the rim says
+    <b>close</b> (under 3 in, about half a ball: it probably clipped the rim), <b>off</b> (under 9 in) or <b>way off</b>.
+    Past the dashed line (12 in past the rim) counts as an airball. The CSV has the same columns as v1 (so <code>join_shots.py</code> works)
+    plus <code>x_in, y_in, r_in</code>. Everything stays in this browser until you press Clear.</p>
+</main>
+<script>
+"use strict";
+const NAMES = {hit: "IN", over: "FAR", under: "NEAR", left: "LEFT", right: "RIGHT", airball: "AIR", dud: "DUD", misfire: "MISFIRE"};
+const SIZE_NAMES = {close: "close", off: "off", far: "way off"};
+const KEYS = {"a": "airball", "d": "dud", "m": "misfire"};
+
+// ---- the drawing (inches) ----------------------------------------------------
+const W = 20, SIDE = 7.61, DEPTH = 14;  // manual fig 9-11: flat side, straight sides, flat side to point
+const AIR_IN = 12;              // more than this past the rim = airball
+const BALL_R = 2.8, MAX_R = 12, GROW_MS = 1500;
+const CLOSE_IN = 3, OFF_IN = 9; // past the rim: < 3 in close, < 9 in off, else way off
+
+// the rim, centred on the drawing, SVG y down, point at the top like the manual's figure
+function cell() {
+  const h = W / 2, top = -DEPTH / 2, bot = DEPTH / 2;
+  return [[-h, bot], [h, bot], [h, bot - SIDE], [0, top], [-h, bot - SIDE]];
+}
+const centroid = (p) => p.reduce(([a, b], [x, y]) => [a + x / p.length, b + y / p.length], [0, 0]);
+// each edge: outward normal, offset, and which rim it is (by the way it faces)
+function edges(p) {
+  const [cx, cy] = centroid(p);
+  return p.map((a, i) => {
+    const b = p[(i + 1) % p.length];
+    let nx = b[1] - a[1], ny = a[0] - b[0];
+    const len = Math.hypot(nx, ny); nx /= len; ny /= len;
+    if (nx * (a[0] - cx) + ny * (a[1] - cy) < 0) { nx = -nx; ny = -ny; }
+    const rim = ny < -0.3 ? "over" : ny > 0.3 ? "under" : nx < 0 ? "left" : "right";
+    return {nx, ny, c: nx * a[0] + ny * a[1], rim};
+  });
+}
+// the polygon pushed out by k inches (corners of the shifted edge lines)
+function grow(p, k) {
+  const e = edges(p);
+  return e.map((A, i) => {
+    const B = e[(i + e.length - 1) % e.length], ca = A.c + k, cb = B.c + k, det = A.nx * B.ny - A.ny * B.nx;
+    return [(ca * B.ny - cb * A.ny) / det, (A.nx * cb - B.nx * ca) / det];
+  });
+}
+const pts = (p) => p.map((q) => q.map((v) => v.toFixed(2)).join(",")).join(" ");
+let EDGES = [];
+function drawCell() {
+  const p = cell();
+  EDGES = edges(p);
+  const [cx, cy] = centroid(p);
+  document.getElementById("opening").setAttribute("points", pts(p));
+  document.getElementById("cellFill").setAttribute("points", pts(p));
+  document.getElementById("inner").setAttribute("points", pts(p.map(([x, y]) => [cx + (x - cx) * 0.82, cy + (y - cy) * 0.82])));
+  document.getElementById("airLine").setAttribute("points", pts(grow(p, AIR_IN)));
+  // post tab in the middle of the flat side
+  // fig 9-10: our opening is 53.5-65.6 in above the tiles, the bottom of the HIVE 30.6 in, HIVEs 25.5 in apart
+  const shift = (dx, dy) => pts(p.map(([x, y]) => [x + dx, y + dy]));
+  const downY = (53.5 + 65.6) / 2 - 30.6 - DEPTH / 2;
+  document.getElementById("redDown").setAttribute("points", shift(0, downY));
+  document.getElementById("blueUp").setAttribute("points", shift(25.5, 0));
+  document.getElementById("blueDown").setAttribute("points", shift(25.5, downY));
+}
+// distance past the rim (negative = inside) and the nearest rim
+function where(x, y) {
+  let best = -Infinity, rim = "over";
+  for (const e of EDGES) { const d = e.nx * x + e.ny * y - e.c; if (d > best) { best = d; rim = e.rim; } }
+  return {d: best, rim};
+}
+function classify(x, y) {   // SVG coords
+  const {d, rim} = where(x, y);
+  if (d > AIR_IN) return {outcome: "airball", miss: "", past: null};
+  if (d <= 0) return {outcome: "hit", miss: "", past: 0};
+  return {outcome: rim, miss: d < CLOSE_IN ? "close" : d < OFF_IN ? "off" : "far", past: d};
+}
+
+// ---- state -------------------------------------------------------------------
+let shots = [], spot = 1, labels = {1: ""}, show = "spot";
+const now = () => (window.Sync ? Sync.now() : Date.now());
+function save() { try { localStorage.setItem("biobuzz-shots-v2", JSON.stringify({shots, spot, labels, show})); } catch (e) {} }
+function load() {
+  try {
+    const s = JSON.parse(localStorage.getItem("biobuzz-shots-v2") || "null");
+    if (s) { shots = s.shots || []; spot = s.spot || 1; labels = s.labels || {1: ""}; show = s.show || "spot"; }
+  } catch (e) {}
+}
+function shotsTaken(list) { return list.filter((s) => s.outcome !== "misfire"); }
+
+// ---- clicking the drawing ----------------------------------------------------
+const svg = document.getElementById("hive"), live = document.getElementById("live");
+let held = null;   // the ball being placed while the pointer is down
+function toInches(e) {
+  const p = svg.createSVGPoint(); p.x = e.clientX; p.y = e.clientY;
+  return p.matrixTransform(svg.getScreenCTM().inverse());
+}
+svg.addEventListener("pointerdown", (e) => {
+  if (held) return;
+  e.preventDefault();
+  try { svg.setPointerCapture(e.pointerId); } catch (err) {}
+  const p = toInches(e);
+  // stamped on the press, like v1: that's the moment join_shots matches to the robot's log
+  held = {id: e.pointerId, start: performance.now(), shot: {ms: now(), spot, sx: p.x, sy: p.y, r: BALL_R, ...classify(p.x, p.y)}};
+  shots.push(held.shot);
+  growLoop();
+  save(); render();
+});
+svg.addEventListener("pointermove", (e) => {   // drag to nudge the spot while holding
+  if (!held || e.pointerId !== held.id) return;
+  const p = toInches(e);
+  Object.assign(held.shot, {sx: p.x, sy: p.y}, classify(p.x, p.y));
+});
+const radiusFor = (ms) => BALL_R + (MAX_R - BALL_R) * Math.min(1, ms / GROW_MS);
+function finish(e) {
+  if (!held || e.pointerId !== held.id) return;
+  held.shot.hold_ms = Math.round(performance.now() - held.start);
+  held.shot.r = radiusFor(held.shot.hold_ms);
+  held = null;
+  live.setAttribute("r", 0);
+  save(); render();
+}
+svg.addEventListener("pointerup", finish);
+// marking balls fast is a lot of double clicks: don't let the browser zoom or select text for them
+for (const ev of ["dblclick", "gesturestart"]) svg.addEventListener(ev, (e) => e.preventDefault());
+svg.addEventListener("pointercancel", finish);
+function growLoop() {
+  if (!held) return;
+  held.shot.r = radiusFor(performance.now() - held.start);
+  live.setAttribute("cx", held.shot.sx); live.setAttribute("cy", held.shot.sy); live.setAttribute("r", held.shot.r);
+  readout(held.shot);
+  requestAnimationFrame(growLoop);
+}
+
+function press(o) {   // airball / dud / misfire buttons and keys: no spot on the drawing
+  shots.push({ms: now(), spot, outcome: o, miss: ""});
+  const b = document.querySelector(`.key[data-o="${o}"]`);
+  b.classList.add("flash"); setTimeout(() => b.classList.remove("flash"), 120);
+  save(); render();
+}
+function undo() { if (!held) { shots.pop(); save(); render(); } }
+function newSpot() { spot++; labels[spot] = ""; document.getElementById("label").value = ""; save(); render(); }
+
+// ---- render ------------------------------------------------------------------
+function color(o) { return getComputedStyle(document.documentElement).getPropertyValue("--" + (o === "left" || o === "right" ? "side" : o)).trim(); }
+function describe(s) {
+  if (s.outcome === "hit") return "IN";
+  if (s.outcome === "airball" || s.outcome === "dud" || s.outcome === "misfire") return NAMES[s.outcome];
+  return `${NAMES[s.outcome]} · ${SIZE_NAMES[s.miss]} (${s.past.toFixed(1)} in past the rim)`;
+}
+function readout(s) {
+  const el = document.getElementById("readout");
+  el.innerHTML = "";
+  const b = document.createElement("b"); b.textContent = describe(s); b.style.color = color(s.outcome);
+  el.append(b);
+  if (s.sx !== undefined) el.append(document.createElement("br"), `± ${s.r.toFixed(1)} in` + (s.r > BALL_R + 0.1 ? " (not sure)" : ""));
+}
+function pct(list) {
+  const t = shotsTaken(list);
+  return t.length ? Math.round(100 * t.filter((s) => s.outcome === "hit").length / t.length) + "%" : "-";
+}
+function renderDots() {
+  const g = document.getElementById("dots");
+  let list = shots.filter((s) => s.sx !== undefined && s !== held?.shot);
+  if (show === "spot") list = list.filter((s) => s.spot === spot);
+  if (show === "last") list = list.slice(-10);
+  const newest = shots.filter((s) => s.sx !== undefined).at(-1);
+  g.innerHTML = list.map((s) => {
+    const c = color(s.outcome), ring = s.r > BALL_R + 0.1;
+    return `<circle cx="${s.sx}" cy="${s.sy}" r="${s.r}" fill="${c}" fill-opacity="${ring ? .06 : .16}" stroke="${c}" stroke-opacity="${s === newest ? 1 : .55}" stroke-width="${s === newest ? .4 : .2}"/>`
+      + `<circle cx="${s.sx}" cy="${s.sy}" r=".55" fill="${c}"/>`;
+  }).join("");
+}
+function render() {
+  const here = shots.filter((s) => s.spot === spot);
+  document.getElementById("spotPct").textContent = pct(here);
+  document.getElementById("spotCount").textContent = `${here.filter((s) => s.outcome === "hit").length} of ${shotsTaken(here).length} in · spot ${spot}`;
+  document.getElementById("allPct").textContent = pct(shots);
+  const mis = shots.length - shotsTaken(shots).length;
+  document.getElementById("allCount").textContent = `${shots.filter((s) => s.outcome === "hit").length} of ${shotsTaken(shots).length} in`
+    + (mis ? ` · ${mis} misfire${mis > 1 ? "s" : ""}` : "");
+  const last = document.getElementById("last");
+  last.innerHTML = "";
+  for (const s of shots.slice(-24)) {
+    const c = document.createElement("span");
+    c.className = "chip"; c.style.background = color(s.outcome);
+    c.textContent = NAMES[s.outcome] + (s.miss && s.miss !== "close" ? " · " + SIZE_NAMES[s.miss] : "");
+    last.appendChild(c);
+  }
+  const body = document.getElementById("spots");
+  body.innerHTML = "";
+  for (let k = spot; k >= 1; k--) {
+    const l = shots.filter((s) => s.spot === k);
+    if (!l.length && k !== spot) continue;
+    const n = (o) => l.filter((s) => s.outcome === o).length;
+    const past = l.filter((s) => s.past > 0);
+    const tr = document.createElement("tr");
+    if (k === spot) tr.className = "current";
+    const cells = [k, labels[k] || "", shotsTaken(l).length, n("hit"), pct(l), n("over"), n("under"), n("left"), n("right"),
+                   l.filter((s) => s.miss === "far").length, n("airball"), n("dud"), n("misfire"),
+                   past.length ? (past.reduce((t, s) => t + s.past, 0) / past.length).toFixed(1) + " in" : "-"];
+    for (const v of cells) { const td = document.createElement("td"); td.textContent = v; tr.appendChild(td); }
+    body.appendChild(tr);
+  }
+  document.getElementById("label").value = labels[spot] || "";
+  document.querySelectorAll("[data-show]").forEach((b) => b.classList.toggle("on", b.dataset.show === show));
+  renderDots();
+}
+
+// ---- CSV / saving (same columns as v1, plus where on the drawing) ---------------
+const r1 = (v) => (v === undefined ? "" : Math.round(v * 10) / 10);
+function csvText() {
+  const lines = ["epoch_ms,time,spot,label,outcome,miss,hold_ms,x_in,y_in,r_in"];
+  for (const s of shots) {
+    const label = (labels[s.spot] || "").replace(/[",\n]/g, " ");
+    lines.push(`${s.ms},${new Date(s.ms).toISOString()},${s.spot},"${label}",${s.outcome},${s.miss || ""},${s.hold_ms ?? ""},`
+      + `${r1(s.sx)},${s.sy === undefined ? "" : r1(-s.sy)},${r1(s.sx === undefined ? undefined : s.r)}`);
+  }
+  return lines.join("\n") + "\n";
+}
+function csvName() {
+  const t = shots.length ? shots[0].ms : now();
+  return "shots_v2_" + new Date(t).toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".csv";
+}
+function exportCsv() {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csvText()], {type: "text/csv"}));
+  a.download = csvName();
+  a.click();
+}
+async function saveToRepo() {
+  const b = document.getElementById("saveRepo");
+  if (!shots.length) { flashButton(b, "Nothing to save"); return; }
+  try {
+    const r = await fetch("/api/logs", {method: "POST", headers: {"Content-Type": "application/json"},
+                                        body: JSON.stringify({name: csvName(), content: csvText()})});
+    const j = await r.json();
+    flashButton(b, r.ok ? "Saved " + j.path : "Save failed");
+  } catch (e) { flashButton(b, "Server not reachable"); }
+  loadSaved();
+}
+function flashButton(b, text) {
+  b.textContent = text;
+  clearTimeout(b._t);
+  b._t = setTimeout(() => { b.textContent = "Save to repo"; }, 3000);
+}
+async function loadSaved() {
+  const body = document.getElementById("saved");
+  try {
+    const list = await (await fetch("/api/logs", {cache: "no-store"})).json();
+    body.innerHTML = "";
+    for (const f of list) {
+      const tr = document.createElement("tr");
+      const a = document.createElement("a");
+      a.href = "/logs/" + encodeURIComponent(f.name); a.textContent = f.name;
+      const cells = [a, new Date(f.modified).toLocaleString(), (f.size / 1024).toFixed(1) + " KB"];
+      for (const v of cells) { const td = document.createElement("td"); td.append(v); tr.appendChild(td); }
+      body.appendChild(tr);
+    }
+  } catch (e) { document.getElementById("savedCard").hidden = true; }
+}
+
+// ---- wiring ------------------------------------------------------------------
+document.querySelectorAll(".key").forEach((b) => b.addEventListener("click", () => press(b.dataset.o)));
+document.querySelectorAll("[data-show]").forEach((b) => b.addEventListener("click", () => { show = b.dataset.show; save(); render(); }));
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT") { if (e.key === "Enter") e.target.blur(); return; }
+  if (e.repeat) return;
+  if (e.key === "Backspace" || e.key === "z") { e.preventDefault(); undo(); return; }
+  if (e.key === "n") { newSpot(); return; }
+  if (KEYS[e.key]) { e.preventDefault(); press(KEYS[e.key]); }
+});
+document.getElementById("undo").onclick = undo;
+document.getElementById("newSpot").onclick = newSpot;
+document.getElementById("export").onclick = exportCsv;
+document.getElementById("saveRepo").onclick = saveToRepo;
+if (location.protocol === "file:") { document.getElementById("saveRepo").hidden = true; document.getElementById("savedCard").hidden = true; }
+let clearArmed = null;
+document.getElementById("clear").onclick = () => {
+  const b = document.getElementById("clear");
+  if (!clearArmed) {
+    b.textContent = `Click again to clear ${shots.length} balls`;
+    b.classList.add("armed");
+    clearArmed = setTimeout(() => { clearArmed = null; b.textContent = "Clear"; b.classList.remove("armed"); }, 3000);
+    return;
+  }
+  clearTimeout(clearArmed);
+  clearArmed = null;
+  b.textContent = "Clear";
+  b.classList.remove("armed");
+  shots = []; spot = 1; labels = {1: ""}; save(); render();
+};
+document.getElementById("label").addEventListener("input", (e) => { labels[spot] = e.target.value; save(); render(); });
+setInterval(() => { document.getElementById("clock").textContent = new Date(now()).toLocaleTimeString(); }, 500);
+load(); drawCell(); render();
+if (location.protocol !== "file:") loadSaved();
+</script>
+</body>
+</html>

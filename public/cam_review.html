@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BIOBUZZ Camera Review</title>
+<meta name="theme-color" content="#0d0c09">
+<link rel="stylesheet" href="/common.css">
+<!--
+  Review the camera's calls (/cam saves them to data/cam). "Needs a look" lists the ones it wasn't sure about. Each ball
+  has its clip (scrub it frame by frame, slow it down) with the rim and the ball's path drawn on top; press a key to fix
+  the call. Export / Save to repo writes the day's balls as a CSV with the shot trackers' columns, for join_shots.py.
+-->
+<style>
+  :root {
+    --bg: #0d0c09; --panel: #181610; --text: #f4efe2; --muted: #8d8570; --line: #2d2a20; --honey: #ffc72c; --rim: #e5383b;
+    --hit: #1f9d55; --over: #d6336c; --under: #e8890c; --side: #2a7de1; --dud: #6b6656; --airball: #7c3aed; --misfire: #3a372c;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         display: flex; flex-direction: column; overflow: hidden; touch-action: manipulation; }
+  .muted { color: var(--muted); }
+  button, select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 6px 10px; }
+  button { font-weight: 700; cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  button.on { border-color: var(--honey); color: var(--honey); }
+  button.go { background: var(--honey); color: #1a1500; border-color: var(--honey); }
+  kbd { font: inherit; font-size: .7rem; opacity: .75; margin-left: 4px; }
+
+  .top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  .top h1 { margin: 0 8px 0 0; font-size: 1rem; letter-spacing: .14em; color: var(--honey); }
+  .spacer { flex: 1; }
+  .app { flex: 1; min-height: 0; display: grid; grid-template-columns: 280px minmax(0, 1fr) 300px; gap: 12px; padding: 12px; }
+  @media (max-width: 1000px) { body { overflow: auto; } .app { grid-template-columns: minmax(0, 1fr); } .list { max-height: 40vh; } }
+
+  .list { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+  .item { display: flex; gap: 8px; align-items: center; padding: 7px 9px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); cursor: pointer; }
+  .item.sel { border-color: var(--honey); }
+  .item .t { font-variant-numeric: tabular-nums; color: var(--muted); font-size: .8rem; width: 64px; }
+  .chip { padding: 1px 8px; border-radius: 8px; color: #fff; font-size: 12px; font-weight: 700; white-space: nowrap; }
+  .tag { font-size: .7rem; padding: 0 6px; border-radius: 6px; border: 1px solid var(--line); color: var(--muted); }
+  .tag.look { border-color: var(--under); color: var(--under); }
+  .tag.fixed { border-color: var(--hit); color: var(--hit); }
+  .empty { color: var(--muted); padding: 20px 8px; text-align: center; }
+
+  .player { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+  .screen { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: #000; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; position: relative; }
+  .screen canvas { max-width: 100%; max-height: 100%; }
+  .screen .msg { position: absolute; color: var(--muted); }
+  .transport { display: flex; gap: 6px; align-items: center; }
+  .transport input { flex: 1; accent-color: var(--honey); }
+  .transport .time { font-variant-numeric: tabular-nums; color: var(--muted); width: 70px; text-align: right; }
+
+  .panel { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px; }
+  .card h2 { margin: 0 0 8px; font-size: .72rem; letter-spacing: .2em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+  .call { font-size: 2rem; font-weight: 800; line-height: 1.1; }
+  .why { color: var(--muted); font-size: .85rem; margin-top: 4px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .grid button { color: #fff; border: none; padding: 10px 6px; }
+  .grid button.cur { outline: 3px solid #fff; outline-offset: -3px; }
+  .sizes { display: flex; gap: 6px; margin-top: 8px; }
+  .sizes button { flex: 1; }
+</style>
+</head>
+<body>
+<script src="/sync.js"></script>
+<script src="/cell.js"></script>
+<div class="top">
+  <h1>Camera review</h1>
+  <select id="day"></select>
+  <button data-filter="need" class="on">Needs a look <span id="needN"></span></button>
+  <button data-filter="all">All <span id="allN"></span></button>
+  <button data-filter="deleted">Not balls</button>
+  <span class="spacer"></span>
+  <span class="muted" id="summary"></span>
+  <button id="download">Download CSV</button>
+  <button class="go" id="saveRepo">Save to repo</button>
+  <a href="/cam"><button>← Camera</button></a>
+</div>
+<div class="app">
+  <div class="list" id="list"></div>
+
+  <div class="player">
+    <div class="screen"><canvas id="screen"></canvas><div class="msg" id="msg">Pick a ball on the left.</div></div>
+    <div class="transport">
+      <button id="play">Play<kbd>Space</kbd></button>
+      <button id="prev">‹<kbd>←</kbd></button>
+      <button id="next">›<kbd>→</kbd></button>
+      <input type="range" id="scrub" min="0" max="0" value="0">
+      <span class="time" id="time"></span>
+      <button data-speed="0.25">¼×</button><button data-speed="0.5">½×</button><button data-speed="1" class="on">1×</button>
+      <button id="pathBtn" class="on">Path</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="card">
+      <h2>Camera said</h2>
+      <div class="call" id="auto">-</div>
+      <div class="why" id="why"></div>
+    </div>
+    <div class="card">
+      <h2>Right call</h2>
+      <div class="grid" id="outcomes">
+        <button data-o="hit" style="background:var(--hit)">IN<kbd>1</kbd></button>
+        <button data-o="over" style="background:var(--over)">FAR rim<kbd>2</kbd></button>
+        <button data-o="under" style="background:var(--under)">NEAR rim<kbd>3</kbd></button>
+        <button data-o="left" style="background:var(--side)">LEFT<kbd>4</kbd></button>
+        <button data-o="right" style="background:var(--side)">RIGHT<kbd>5</kbd></button>
+        <button data-o="airball" style="background:var(--airball)">AIRBALL<kbd>6</kbd></button>
+        <button data-o="dud" style="background:var(--dud)">DUD<kbd>7</kbd></button>
+        <button data-o="misfire" style="background:var(--misfire)">MISFIRE<kbd>8</kbd></button>
+      </div>
+      <div class="sizes" id="sizes">
+        <button data-m="close">close<kbd>Q</kbd></button><button data-m="off">off<kbd>W</kbd></button><button data-m="far">way off<kbd>E</kbd></button>
+      </div>
+      <div class="sizes">
+        <button class="go" id="confirm">Looks right ✓<kbd>Enter</kbd></button>
+      </div>
+      <div class="sizes">
+        <button id="notBall">Not a ball<kbd>X</kbd></button>
+      </div>
+    </div>
+    <p class="muted" style="font-size:.8rem;margin:0">Fixing a call or pressing ✓ marks it reviewed and jumps to the next one that needs a look.
+      The red outline is where the rim was calibrated when the ball was caught; the line is the path the camera followed.</p>
+  </div>
+</div>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const C = window.Cell;
+const NAMES = { hit: 'IN', over: 'FAR', under: 'NEAR', left: 'LEFT', right: 'RIGHT', airball: 'AIRBALL', dud: 'DUD', misfire: 'MISFIRE' };
+const SIZE_NAMES = { close: 'close', off: 'off', far: 'way off' };
+const RIMS = new Set(['over', 'under', 'left', 'right']);
+const color = (o) => getComputedStyle(document.documentElement).getPropertyValue('--' + (o === 'left' || o === 'right' ? 'side' : o)).trim();
+const callText = (o, m) => (o ? NAMES[o] + (m && RIMS.has(o) ? ' · ' + SIZE_NAMES[m] : '') : '-');
+const dayKey = (ms) => new Date(ms).toLocaleDateString('en-CA'); // YYYY-MM-DD, local
+const needsLook = (s) => s.conf === 'low' && !s.reviewed && !s.deleted;
+
+let shots = [], filter = 'need', day = null, selId = null;
+let clip = null, frames = [], fi = 0, playing = false, speed = 1, showPath = true, lastTick = 0, playT = 0;
+const clipCache = new Map();
+
+// ---- list ------------------------------------------------------------------------------------------------------------
+async function load() {
+  try { shots = await (await fetch('/api/cam/shots', { cache: 'no-store' })).json(); } catch { shots = []; }
+  const days = [...new Set(shots.map((s) => dayKey(s.ms)))].sort().reverse();
+  if (!day || !days.includes(day)) day = days[0] || dayKey(Date.now());
+  $('day').innerHTML = (days.length ? days : [day]).map((d) => `<option ${d === day ? 'selected' : ''}>${d}</option>`).join('');
+  renderList();
+}
+const ofDay = () => shots.filter((s) => dayKey(s.ms) === day);
+function visible() {
+  const l = ofDay();
+  return filter === 'need' ? l.filter(needsLook) : filter === 'deleted' ? l.filter((s) => s.deleted) : l.filter((s) => !s.deleted);
+}
+function renderList() {
+  const l = ofDay(), live = l.filter((s) => !s.deleted);
+  $('needN').textContent = `(${l.filter(needsLook).length})`;
+  $('allN').textContent = `(${live.length})`;
+  const fixed = live.filter((s) => s.auto && (s.auto.outcome !== s.outcome || (s.auto.miss || '') !== (s.miss || ''))).length;
+  $('summary').textContent = `${live.filter((s) => s.outcome === 'hit').length} of ${live.length} in · ${fixed} fixed by hand`;
+  document.querySelectorAll('[data-filter]').forEach((b) => b.classList.toggle('on', b.dataset.filter === filter));
+  const v = visible().slice().reverse();
+  const box = $('list');
+  box.innerHTML = '';
+  if (!v.length) box.innerHTML = `<div class="empty">${filter === 'need' ? 'Nothing needs a look. 🎉' : 'No balls here.'}</div>`;
+  for (const s of v) {
+    const el = document.createElement('div');
+    el.className = 'item' + (s.id === selId ? ' sel' : '');
+    const changed = s.auto && (s.auto.outcome !== s.outcome || (s.auto.miss || '') !== (s.miss || ''));
+    el.innerHTML = `<span class="t">${new Date(s.ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}</span>
+      <span class="chip" style="background:${color(s.outcome)}">${callText(s.outcome, s.miss)}</span>
+      <span class="spacer"></span>
+      ${s.source === 'manual' ? '<span class="tag">added</span>' : needsLook(s) ? '<span class="tag look">look</span>' : changed ? '<span class="tag fixed">fixed</span>' : s.reviewed ? '<span class="tag fixed">✓</span>' : ''}
+      <span class="tag">#${s.spot}</span>`;
+    el.onclick = () => select(s.id);
+    box.append(el);
+  }
+  const sel = shots.find((s) => s.id === selId);
+  if (sel) renderPanel(sel);
+}
+
+// ---- player ----------------------------------------------------------------------------------------------------------
+async function select(id) {
+  selId = id;
+  playing = false; $('play').firstChild.textContent = 'Play';
+  renderList();
+  const s = shots.find((x) => x.id === id);
+  frames = []; clip = null; fi = 0;
+  $('msg').textContent = s.hasClip ? 'Loading clip…' : 'No clip for this one (added by hand).';
+  $('msg').hidden = false;
+  draw();
+  if (!s.hasClip) return;
+  let c = clipCache.get(id);
+  if (!c) {
+    try { c = await (await fetch('/api/cam/clips/' + id)).json(); } catch { $('msg').textContent = 'Clip missing.'; return; }
+    c.images = c.frames.map((f) => { const im = new Image(); im.src = 'data:image/jpeg;base64,' + f.d; return im; });
+    clipCache.set(id, c);
+    if (clipCache.size > 30) clipCache.delete(clipCache.keys().next().value);
+  }
+  if (selId !== id) return;
+  clip = c; frames = c.frames;
+  await c.images[0].decode().catch(() => {});
+  const cv = $('screen'); cv.width = c.w; cv.height = c.h;
+  $('scrub').max = frames.length - 1;
+  // start on the frame where the ball was first seen
+  fi = Math.max(0, frames.findIndex((f) => f.t >= 0));
+  $('msg').hidden = true;
+  draw();
+}
+function draw() {
+  const cv = $('screen'), g = cv.getContext('2d');
+  if (!clip) { g.clearRect(0, 0, cv.width, cv.height); return; }
+  const s = shots.find((x) => x.id === selId), im = clip.images[fi];
+  if (im.complete) g.drawImage(im, 0, 0, cv.width, cv.height); else im.onload = draw;
+  const W = cv.width, H = cv.height, lw = Math.max(2, W / 240);
+  if (s.rim) { // the rim as calibrated when this ball was caught
+    const cal = C.calibration(s.rim);
+    g.beginPath(); C.POLY.forEach(([x, y], i) => { const [a, b] = cal.px(x, y); i ? g.lineTo(a * W, b * H) : g.moveTo(a * W, b * H); }); g.closePath();
+    g.strokeStyle = 'rgba(229,56,59,.8)'; g.lineWidth = lw; g.stroke();
+  }
+  if (showPath && s.track) {
+    const now = frames[fi].t, upto = s.track.filter((p) => p[0] <= now + 1);
+    g.beginPath(); upto.forEach(([, x, y], i) => (i ? g.lineTo(x * W, y * H) : g.moveTo(x * W, y * H)));
+    g.strokeStyle = color(s.outcome); g.lineWidth = lw * 1.4; g.stroke();
+    const p = upto.at(-1);
+    if (p) { g.beginPath(); g.arc(p[1] * W, p[2] * H, lw * 4, 0, 7); g.strokeStyle = '#ffc72c'; g.lineWidth = lw; g.stroke(); }
+  }
+  $('scrub').value = fi;
+  $('time').textContent = `${(frames[fi].t / 1000).toFixed(2)} s`;
+}
+function step(n) { if (!frames.length) return; fi = Math.max(0, Math.min(frames.length - 1, fi + n)); draw(); }
+function tick(now) {
+  if (playing && frames.length) {
+    playT += (now - lastTick) * speed;
+    while (fi < frames.length - 1 && frames[fi + 1].t - frames[0].t <= playT) fi++;
+    if (fi >= frames.length - 1) { fi = 0; playT = 0; } // loop
+    draw();
+  }
+  lastTick = now;
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+function togglePlay() {
+  if (!frames.length) return;
+  playing = !playing;
+  playT = frames[fi].t - frames[0].t;
+  $('play').firstChild.textContent = playing ? 'Pause' : 'Play';
+}
+
+// ---- fixing calls -----------------------------------------------------------------------------------------------------
+function renderPanel(s) {
+  $('auto').textContent = s.auto ? callText(s.auto.outcome, s.auto.miss) : 'added by hand';
+  $('auto').style.color = s.auto ? color(s.auto.outcome) : 'var(--muted)';
+  $('why').textContent = [s.reason, s.auto ? (s.conf === 'low' ? 'Not sure.' : 'Fairly sure.') : '', s.deleted ? 'Marked: not a ball.' : ''].filter(Boolean).join(' ');
+  document.querySelectorAll('[data-o]').forEach((b) => b.classList.toggle('cur', b.dataset.o === s.outcome));
+  document.querySelectorAll('[data-m]').forEach((b) => { b.classList.toggle('on', b.dataset.m === s.miss); b.disabled = !RIMS.has(s.outcome); });
+  $('notBall').textContent = s.deleted ? 'It was a ball (restore)' : 'Not a ball';
+}
+async function patch(changes, advance) {
+  const s = shots.find((x) => x.id === selId);
+  if (!s) return;
+  Object.assign(s, changes); // show it straight away; the server's 'cam' event reloads the list
+  renderList();
+  try {
+    await fetch('/api/cam/shots/' + s.id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(changes) });
+  } catch { $('why').textContent = 'Could not save that change.'; }
+  if (advance) nextToLook(s.id);
+}
+function nextToLook(fromId) {
+  const list = visible().slice().reverse(); // newest first, like the list
+  const ids = ofDay().filter(needsLook).map((s) => s.id).reverse();
+  const after = list.findIndex((s) => s.id === fromId);
+  const next = list.slice(after + 1).find((s) => ids.includes(s.id)) || shots.find((s) => ids.includes(s.id));
+  if (next) select(next.id);
+}
+function setOutcome(o) {
+  const s = shots.find((x) => x.id === selId);
+  if (!s) return;
+  const miss = RIMS.has(o) ? (RIMS.has(s.outcome) && s.miss ? s.miss : 'close') : '';
+  patch({ outcome: o, miss, reviewed: true }, !RIMS.has(o));
+}
+document.querySelectorAll('[data-o]').forEach((b) => (b.onclick = () => setOutcome(b.dataset.o)));
+document.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => patch({ miss: b.dataset.m, reviewed: true }, true)));
+$('confirm').onclick = () => patch({ reviewed: true }, true);
+$('notBall').onclick = () => { const s = shots.find((x) => x.id === selId); if (s) patch({ deleted: !s.deleted, reviewed: true }, !s.deleted); };
+
+// ---- export -----------------------------------------------------------------------------------------------------------
+function csvText() {
+  const lines = ['epoch_ms,time,spot,label,outcome,miss,hold_ms,x_in,y_in,r_in,source,auto_outcome,auto_miss,conf,reviewed'];
+  for (const s of ofDay().filter((x) => !x.deleted).sort((a, b) => a.ms - b.ms)) {
+    const label = (s.label || '').replace(/[",\n]/g, ' ');
+    lines.push([Math.round(s.ms), new Date(s.ms).toISOString(), s.spot, `"${label}"`, s.outcome, s.miss || '', '',
+      s.x_in ?? '', s.y_in == null ? '' : -s.y_in, '', s.source, s.auto ? s.auto.outcome : '', s.auto ? s.auto.miss || '' : '', s.conf || '', s.reviewed ? 1 : 0].join(','));
+  }
+  return lines.join('\n') + '\n';
+}
+const csvName = () => `shots_cam_${day}.csv`;
+$('download').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csvText()], { type: 'text/csv' }));
+  a.download = csvName(); a.click();
+};
+$('saveRepo').onclick = async () => {
+  const b = $('saveRepo');
+  try {
+    const r = await fetch('/api/logs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: csvName(), content: csvText() }) });
+    b.textContent = r.ok ? 'Saved logs/' + csvName() : 'Save failed';
+  } catch { b.textContent = 'Server not reachable'; }
+  setTimeout(() => { b.textContent = 'Save to repo'; }, 3000);
+};
+
+// ---- wiring ------------------------------------------------------------------------------------------------------------
+document.querySelectorAll('[data-filter]').forEach((b) => (b.onclick = () => { filter = b.dataset.filter; renderList(); }));
+$('day').onchange = () => { day = $('day').value; renderList(); };
+$('play').onclick = togglePlay;
+$('prev').onclick = () => step(-1);
+$('next').onclick = () => step(1);
+$('scrub').oninput = () => { fi = Number($('scrub').value); draw(); };
+document.querySelectorAll('[data-speed]').forEach((b) => (b.onclick = () => {
+  speed = Number(b.dataset.speed);
+  document.querySelectorAll('[data-speed]').forEach((x) => x.classList.toggle('on', x === b));
+}));
+$('pathBtn').onclick = () => { showPath = !showPath; $('pathBtn').classList.toggle('on', showPath); draw(); };
+const KEY_O = { 1: 'hit', 2: 'over', 3: 'under', 4: 'left', 5: 'right', 6: 'airball', 7: 'dud', 8: 'misfire' };
+const KEY_M = { q: 'close', w: 'off', e: 'far' };
+document.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'SELECT') return;
+  const k = e.key.toLowerCase();
+  if (k === ' ') { e.preventDefault(); togglePlay(); }
+  else if (k === 'arrowleft' || k === ',') step(-1);
+  else if (k === 'arrowright' || k === '.') step(1);
+  else if (k === 'arrowup' || k === 'arrowdown') { // move through the list
+    e.preventDefault();
+    const v = visible().slice().reverse(), i = v.findIndex((s) => s.id === selId);
+    const n = v[Math.max(0, Math.min(v.length - 1, i + (k === 'arrowdown' ? 1 : -1)))];
+    if (n) select(n.id);
+  }
+  else if (!selId) return;
+  else if (KEY_O[k]) setOutcome(KEY_O[k]);
+  else if (KEY_M[k] && RIMS.has(shots.find((s) => s.id === selId)?.outcome)) patch({ miss: KEY_M[k], reviewed: true }, true);
+  else if (k === 'enter') { e.preventDefault(); $('confirm').click(); }
+  else if (k === 'x') $('notBall').click();
+});
+new EventSource('/events').addEventListener('cam', load);
+load().then(() => { const first = visible().at(-1); if (first) select(first.id); });
+</script>
+</body>
+</html>

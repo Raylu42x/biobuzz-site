@@ -1,0 +1,11 @@
+/* Site-wide nav bar, shared by every page. Pages keep their own styles otherwise. */
+.sitenav {
+  display: flex; flex-wrap: wrap; gap: 4px; align-items: center;
+  padding: 8px 16px; background: #0d0c09; border-bottom: 1px solid #2d2a20;
+  font: 600 14px/1.2 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.sitenav .home { color: #ffc72c; font-weight: 800; letter-spacing: .12em; margin-right: 10px; text-decoration: none; }
+.sitenav a:not(.home) { color: #b9b19a; text-decoration: none; padding: 6px 10px; border-radius: 8px; }
+.sitenav a:not(.home):hover { color: #f4efe2; background: #181610; }
+.sitenav a[aria-current="page"] { color: #1a1500; background: #ffc72c; }
+body.display .sitenav { display: none; }

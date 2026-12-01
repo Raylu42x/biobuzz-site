@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0c09">
+<title>BIOBUZZ Logs &amp; data</title>
+<link rel="stylesheet" href="/common.css">
+<!--
+  Getting everything off the computer that runs the site. Every saved thing lives in logs/ and data/:
+    - Download everything: one zip, from any phone or laptop on the network (camera clips optional, they're big).
+    - Backup folder: the server copies logs/ and data/ into <folder>/BIOBUZZ data/ after every save. Point it at a
+      OneDrive / Google Drive / Dropbox folder (or a USB stick) and the logs leave the building by themselves.
+      Only the computer running the site can change the folder.
+    - Each file can also be downloaded on its own.
+-->
+<style>
+  :root { --bg: #0d0c09; --panel: #181610; --line: #2d2a20; --text: #f4efe2; --muted: #8d8570; --honey: #ffc72c; --bad: #ff453a; --ok: #32d74b; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 20px 16px 40px; display: grid; gap: 14px; }
+  h1 { margin: 0; color: var(--honey); letter-spacing: .08em; font-size: 1.6rem; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+  .card h2 { margin: 0 0 10px; font-size: .75rem; letter-spacing: .2em; text-transform: uppercase; color: var(--muted); }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .muted { color: var(--muted); }
+  a { color: var(--honey); }
+  button, input, a.btn { font: inherit; color: var(--text); background: #100f0b; border: 1px solid var(--line); border-radius: 10px; padding: 8px 14px; }
+  button, a.btn { font-weight: 700; cursor: pointer; text-decoration: none; display: inline-block; }
+  button:hover, a.btn:hover { border-color: var(--muted); }
+  .go { background: var(--honey); color: #1a1500; border-color: var(--honey); }
+  input[type=text] { flex: 1; min-width: 200px; }
+  label.chk { display: flex; gap: 6px; align-items: center; color: var(--muted); }
+  .msg { font-size: .9rem; }
+  .msg.ok { color: var(--ok); } .msg.bad { color: var(--bad); }
+  table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; font-size: .75rem; letter-spacing: .1em; text-transform: uppercase; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.path { word-break: break-all; }
+  .big { font-size: 1.8rem; font-weight: 800; color: var(--honey); font-variant-numeric: tabular-nums; }
+  .stats { display: flex; gap: 28px; flex-wrap: wrap; }
+  code { color: var(--text); }
+</style>
+</head>
+<body>
+<script src="/sync.js"></script>
+<main>
+  <h1>Logs &amp; data</h1>
+
+  <div class="card">
+    <h2>Download everything</h2>
+    <div class="stats" style="margin-bottom:12px">
+      <div><div class="big" id="nLogs">-</div><div class="muted">shot logs</div></div>
+      <div><div class="big" id="nMatches">-</div><div class="muted">saved matches</div></div>
+      <div><div class="big" id="nCam">-</div><div class="muted">camera balls</div></div>
+      <div><div class="big" id="clipSize">-</div><div class="muted">camera clips</div></div>
+    </div>
+    <div class="row">
+      <a class="btn go" id="zip" href="/api/export.zip">Download all (.zip)</a>
+      <label class="chk"><input type="checkbox" id="withClips"> include camera clips (<span id="clipSize2">-</span>)</label>
+    </div>
+    <p class="muted msg">One zip of <code>logs/</code> and <code>data/</code>. Works from any phone or laptop on the same network: open this page there and tap the button.</p>
+  </div>
+
+  <div class="card">
+    <h2>Backup folder</h2>
+    <p class="muted msg" style="margin-top:0">After every save, the site copies <code>logs/</code> and <code>data/</code> into <code>&lt;folder&gt;\BIOBUZZ data</code>.
+      Pick a OneDrive, Google Drive or Dropbox folder and the logs sync to the cloud by themselves; a USB stick works too. It only adds and updates files, it never deletes.</p>
+    <div class="row">
+      <input type="text" id="dir" placeholder="e.g. C:\Users\team\OneDrive or E:\" spellcheck="false">
+      <button class="go" id="saveDir">Save</button>
+      <button id="backupNow">Back up now</button>
+    </div>
+    <label class="chk" style="margin-top:8px"><input type="checkbox" id="backupClips"> include camera clips (about 1 MB a ball)</label>
+    <p class="msg" id="backupMsg"></p>
+  </div>
+
+  <div class="card">
+    <h2>Files</h2>
+    <table>
+      <thead><tr><th>File</th><th class="num">Size</th><th class="num">Changed</th></tr></thead>
+      <tbody id="files"></tbody>
+    </table>
+    <p class="muted msg" id="clipNote"></p>
+  </div>
+</main>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const size = (b) => (b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : (b / 1048576).toFixed(1) + ' MB');
+const when = (ms) => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+let info = null;
+
+async function load() {
+  info = await (await fetch('/api/files', { cache: 'no-store' })).json();
+  const files = info.files;
+  const clips = files.filter((f) => f.path.startsWith('data/cam/clips/'));
+  const other = files.filter((f) => !f.path.startsWith('data/cam/clips/')).sort((a, b) => b.modified - a.modified);
+  $('nLogs').textContent = files.filter((f) => f.path.startsWith('logs/')).length;
+  const clipBytes = clips.reduce((t, f) => t + f.size, 0);
+  $('clipSize').textContent = $('clipSize2').textContent = size(clipBytes);
+  try { $('nMatches').textContent = (await (await fetch('/api/scores')).json()).length; } catch {}
+  try { $('nCam').textContent = (await (await fetch('/api/cam/shots')).json()).filter((s) => !s.deleted).length; } catch {}
+  $('files').innerHTML = other.map((f) => `<tr><td class="path"><a href="/files/${f.path}" download>${f.path}</a></td><td class="num">${size(f.size)}</td><td class="num">${when(f.modified)}</td></tr>`).join('')
+    || '<tr><td colspan="3" class="muted">Nothing saved yet.</td></tr>';
+  $('clipNote').textContent = clips.length ? `Plus ${clips.length} camera clips in data/cam/clips/ (${size(clipBytes)}), not listed.` : '';
+  renderBackup(info.backup);
+}
+
+function renderBackup(b) {
+  if (document.activeElement !== $('dir')) $('dir').value = b.dir || '';
+  $('backupClips').checked = !!b.clips;
+  const local = info && info.local;
+  for (const id of ['dir', 'saveDir', 'backupNow', 'backupClips']) $(id).disabled = !local || (id === 'dir' && b.fromEnv);
+  const m = $('backupMsg');
+  m.className = 'msg';
+  if (b.error) { m.classList.add('bad'); m.textContent = 'Backup failed: ' + b.error; }
+  else if (!b.dir) m.textContent = 'No backup folder set.';
+  else if (b.last) { m.classList.add('ok'); m.textContent = `Last backup ${when(b.last)}: ${b.files} files in ${b.dir}${b.dir.includes('\\') ? '\\' : '/'}BIOBUZZ data`; }
+  else m.textContent = `Backing up to ${b.dir}`;
+  if (!local) m.textContent += ' (change it on the computer running the site)';
+  if (b.fromEnv) m.textContent += ' (set by BACKUP_DIR when the server started)';
+}
+
+async function postBackup(body) {
+  const r = await fetch('/api/backup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) { $('backupMsg').className = 'msg bad'; $('backupMsg').textContent = j.error || 'Could not save'; return; }
+  renderBackup(j);
+}
+$('saveDir').onclick = () => postBackup({ dir: $('dir').value });
+$('dir').onkeydown = (e) => { if (e.key === 'Enter') postBackup({ dir: $('dir').value }); };
+$('backupNow').onclick = () => postBackup({});
+$('backupClips').onchange = () => postBackup({ clips: $('backupClips').checked });
+$('withClips').onchange = () => { $('zip').href = '/api/export.zip' + ($('withClips').checked ? '?clips=1' : ''); };
+
+const es = new EventSource('/events');
+let t = null;
+const later = () => { clearTimeout(t); t = setTimeout(load, 500); };
+for (const ev of ['logs', 'scores', 'cam']) es.addEventListener(ev, later);
+es.addEventListener('backup', (m) => info && renderBackup({ ...info.backup, ...JSON.parse(m.data) }));
+load();
+</script>
+</body>
+</html>

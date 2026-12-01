@@ -1,0 +1,705 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BIOBUZZ Camera</title>
+<meta name="theme-color" content="#0d0c09">
+<link rel="stylesheet" href="/common.css">
+<!--
+  Camera shot tracker. A USB webcam hung over the up CELL (or a video file, or the built-in Demo) feeds this page, which:
+    1. finds moving ball-sized blobs near the cell (background subtraction on a small 320 px copy of each frame),
+    2. follows each one frame to frame until it stops, disappears or leaves,
+    3. maps its path onto the cell opening in inches (homography from the 5 rim corners clicked in Calibrate),
+    4. calls it in / far / near / left / right (+ close / off / way off) and says how sure it is,
+    5. saves the call with a ~2 s clip to the server (data/cam), where /cam-review shows the unsure ones to fix.
+  Runs in the browser, so the camera must be plugged into the computer showing this page (localhost).
+  Built for a 16:9 screen: the camera (or the ball map) on the left, calls and controls on the right.
+-->
+<style>
+  :root {
+    --bg: #0d0c09; --panel: #181610; --text: #f4efe2; --muted: #8d8570; --line: #2d2a20; --honey: #ffc72c; --rim: #e5383b;
+    --hit: #1f9d55; --over: #d6336c; --under: #e8890c; --side: #2a7de1; --dud: #6b6656; --airball: #7c3aed; --misfire: #3a372c;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         display: flex; flex-direction: column; overflow: hidden; touch-action: manipulation; }
+  .muted { color: var(--muted); }
+  button, select, input { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 6px 10px; }
+  button { font-weight: 700; cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  button.on { border-color: var(--honey); color: var(--honey); }
+  button.go { background: var(--honey); color: #1a1500; border-color: var(--honey); }
+  button.warn { border-color: var(--rim); color: var(--rim); }
+  a { color: var(--honey); }
+
+  .app { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 12px; padding: 12px; }
+  .stageWrap { min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; }
+  .stage { position: relative; width: 100%; max-height: 100%; aspect-ratio: 16 / 9; background: #000; border: 1px solid var(--line);
+           border-radius: 14px; overflow: hidden; }
+  .stage video, .stage canvas, .stage svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .stage video { object-fit: contain; }
+  #viz { background: #100f0b; }
+  .stage.calibrating canvas { cursor: crosshair; }
+  .banner { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); background: rgba(13, 12, 9, .88); border: 1px solid var(--honey);
+            color: var(--honey); padding: 8px 14px; border-radius: 10px; font-weight: 700; pointer-events: none; text-align: center; max-width: 90%; }
+  .empty { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--muted); padding: 20px; }
+  .empty b { color: var(--text); }
+  .lastCall { position: absolute; right: 14px; bottom: 14px; padding: 8px 14px; border-radius: 12px; font-weight: 800; font-size: 1.6rem; color: #fff; pointer-events: none; }
+
+  .side { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px; }
+  .card h2 { margin: 0 0 8px; font-size: .72rem; letter-spacing: .2em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .row > select { flex: 1; min-width: 0; }
+  .status { font-size: .8rem; color: var(--muted); display: grid; gap: 2px; }
+  .status b { color: var(--text); font-weight: 600; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; }
+  .dot.ok { background: #32d74b; } .dot.bad { background: var(--rim); } .dot.live { background: var(--honey); }
+  .call { font-size: 2.2rem; font-weight: 800; line-height: 1.1; }
+  .why { color: var(--muted); font-size: .85rem; margin-top: 4px; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 8px; font-size: .75rem; font-weight: 700; background: var(--under); color: #1a1000; margin-left: 6px; vertical-align: middle; }
+  .stats { display: flex; gap: 18px; }
+  .big { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 30px; font-weight: 800; color: var(--honey); font-variant-numeric: tabular-nums; }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+  .chip { padding: 1px 7px; border-radius: 8px; color: #fff; font-size: 12px; }
+  .chip.unsure { outline: 2px dashed rgba(255, 255, 255, .7); outline-offset: -2px; }
+  .manual button { flex: 1 1 30%; color: #fff; border: none; padding: 7px 4px; font-size: .8rem; }
+  label.chk { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: .85rem; }
+  input[type=range] { accent-color: var(--honey); flex: 1; padding: 0; }
+  .keys { color: var(--muted); font-size: .75rem; }
+  .keys kbd { font: inherit; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+  /* narrow or tall (half of a TV in the split screen, a phone): camera on top, the cards below it in columns */
+  @media (max-width: 900px), (max-aspect-ratio: 5/4) {
+    body { overflow: auto; }
+    .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; align-content: start; }
+    .stage { width: min(100%, calc(62vh * 16 / 9)); margin: 0 auto; }
+    .stageWrap { display: block; }
+    .side { overflow: visible; display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); align-items: start; }
+  }
+</style>
+</head>
+<body>
+<script src="/sync.js"></script>
+<script src="/cell.js"></script>
+<div class="app">
+  <div class="stageWrap">
+    <div class="stage" id="stage">
+      <video id="video" muted playsinline></video>
+      <svg id="viz" viewBox="-22 -17 44 36" hidden></svg>
+      <canvas id="overlay"></canvas>
+      <div class="empty" id="empty"><div><b>No video yet.</b><br>Pick the camera (or a video file, or Demo) on the right and press Start.</div></div>
+      <div class="banner" id="banner" hidden></div>
+      <div class="lastCall" id="lastCallTag" hidden></div>
+    </div>
+  </div>
+
+  <div class="side">
+    <div class="card">
+      <h2>Source</h2>
+      <div class="row">
+        <select id="source"></select>
+        <button class="go" id="startBtn">Start</button>
+      </div>
+      <input type="file" id="file" accept="video/*" hidden>
+      <div class="status" id="status" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card">
+      <h2>Last ball</h2>
+      <div class="call" id="call">-</div>
+      <div class="why" id="why">Waiting for a ball.</div>
+    </div>
+
+    <div class="card">
+      <h2>Spot <span id="spotNo" class="muted"></span></h2>
+      <div class="row"><input id="label" placeholder="e.g. 45° 59 in 2650" style="flex:1;min-width:0"><button id="newSpot">New spot</button></div>
+      <div class="stats" style="margin-top:8px">
+        <div><div class="muted">This spot</div><div class="big" id="spotPct">-</div><div class="muted" id="spotCount"></div></div>
+        <div><div class="muted">Today</div><div class="big" id="dayPct">-</div><div class="muted" id="dayCount"></div></div>
+      </div>
+      <div class="chips" id="chips"></div>
+    </div>
+
+    <div class="card">
+      <h2>Review</h2>
+      <div class="row"><a class="row" href="/cam-review" style="text-decoration:none"><button><span id="reviewCount">0</span> need a look →</button></a></div>
+    </div>
+
+    <div class="card">
+      <h2>Camera missed one? Add it</h2>
+      <div class="row manual">
+        <button data-add="hit" style="background:var(--hit)">IN</button>
+        <button data-add="over" style="background:var(--over)">FAR</button>
+        <button data-add="under" style="background:var(--under)">NEAR</button>
+        <button data-add="left" style="background:var(--side)">LEFT</button>
+        <button data-add="right" style="background:var(--side)">RIGHT</button>
+        <button data-add="airball" style="background:var(--airball)">AIRBALL</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Setup</h2>
+      <div class="row">
+        <button id="viewBtn">Ball map</button>
+        <button id="calBtn">Calibrate</button>
+        <button id="detBtn" class="on">Watching</button>
+        <button id="fsBtn">Fullscreen</button>
+      </div>
+      <div class="row" style="margin-top:10px"><span class="muted">Sensitivity</span><input type="range" id="sens" min="8" max="60" step="1"></div>
+      <label class="chk" style="margin-top:6px"><input type="checkbox" id="showMask"> Show what's moving (debug)</label>
+      <p class="keys">Keys: <kbd>V</kbd> camera / ball map · <kbd>C</kbd> calibrate · <kbd>W</kbd> watching on/off · <kbd>N</kbd> new spot · <kbd>F</kbd> fullscreen</p>
+    </div>
+  </div>
+</div>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const C = window.Cell;
+const NAMES = { hit: 'IN', over: 'FAR', under: 'NEAR', left: 'LEFT', right: 'RIGHT', airball: 'AIRBALL', dud: 'DUD', misfire: 'MISFIRE' };
+const SIZE_NAMES = { close: 'close', off: 'off', far: 'way off' };
+const color = (o) => getComputedStyle(document.documentElement).getPropertyValue('--' + (o === 'left' || o === 'right' ? 'side' : o)).trim();
+const now = () => (window.Sync ? Sync.now() : Date.now());
+const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+const recall = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+
+// ---- tuning ----------------------------------------------------------------------------------------------------------
+const AW = 320;            // analysis width (px); height follows the video's shape
+const CLIP_W = 480;        // clip frames saved for review
+const PRE_MS = 700, POST_MS = 700, KEEP_MS = 7000;  // clip padding before / after a ball, and how much video to keep
+const ROI_IN = 16;         // only look within this many inches of the rim
+const MISS_FRAMES = 5;     // a track ends after this many frames without the ball
+const MIN_PTS = 4;         // shorter tracks are noise
+const STILL_MS = 300;      // a ball that hasn't moved for this long has come to rest
+const BG_FAST = 0.06, BG_SLOW = 0.003;  // background learning rate where nothing moves / where something does
+
+// ---- state -------------------------------------------------------------------------------------------------------------
+const video = $('video'), overlay = $('overlay'), octx = overlay.getContext('2d');
+const ana = document.createElement('canvas'), actx = ana.getContext('2d', { willReadFrequently: true });
+const clipCanvas = document.createElement('canvas'), cctx = clipCanvas.getContext('2d');
+let AH = 180, stream = null, demo = null, running = false;
+let savedCalib = null;                 // the real rim corners from the server (the Demo uses its own)
+let calib = null, cal = null;          // calib: {corners: [[nx, ny] x5]} as fractions of the frame; cal: the fitted maps (analysis px)
+let gray, bg = null, fg, labels, stack, mask = null, maskArea = 1;
+let cur = null;                        // the ball being followed
+let recent = [];                       // candidate positions from the last few frames (to spot things that sit still)
+let lastTrack = null, lastTrackUntil = 0;
+const clipBuf = [];                    // [{t, blob}]
+let detecting = true, view = recall('cam-view', 'camera'), threshold = recall('cam-sens', 24);
+let calibrating = null;                // clicked corners while calibrating
+let shots = [];
+let spot = recall('cam-spot', { n: 1, label: '' });
+const fps = { n: 0, since: performance.now(), value: 0 };
+
+// ---- sources ----------------------------------------------------------------------------------------------------------
+async function listSources() {
+  const sel = $('source'), prev = recall('cam-source', '');
+  let cams = [];
+  try { cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput'); } catch {}
+  sel.innerHTML = '';
+  cams.forEach((d, i) => sel.add(new Option(d.label || `Camera ${i + 1}`, 'cam:' + d.deviceId)));
+  if (!cams.length) sel.add(new Option('Camera (allow access on Start)', 'cam:'));
+  sel.add(new Option('Video file…', 'file'));
+  sel.add(new Option('Demo (fake shots)', 'demo'));
+  if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+}
+
+function stopSource() {
+  running = false;
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  stream = null;
+  if (demo) demo.stop();
+  demo = null;
+  video.pause(); video.srcObject = null; video.removeAttribute('src'); video.load();
+  bg = null; cur = null; recent = []; clipBuf.length = 0;
+}
+
+async function start() {
+  stopSource();
+  const v = $('source').value;
+  store('cam-source', v);
+  try {
+    if (v === 'file') { $('file').click(); return; }
+    if (v === 'demo') { demo = makeDemo(); video.srcObject = demo.stream; }
+    else {
+      const id = v.slice(4);
+      stream = await navigator.mediaDevices.getUserMedia({ audio: false,
+        video: { deviceId: id ? { exact: id } : undefined, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } } });
+      video.srcObject = stream;
+      listSources(); // labels show up once access is allowed
+    }
+    await video.play();
+    begin();
+  } catch (e) {
+    status(`Couldn't start: ${e.message}`);
+  }
+}
+$('file').addEventListener('change', async () => {
+  const f = $('file').files[0];
+  if (!f) return;
+  video.src = URL.createObjectURL(f);
+  video.loop = true;
+  await video.play();
+  begin();
+});
+
+function begin() {
+  running = true;
+  $('empty').hidden = true;
+  AH = Math.round(AW * video.videoHeight / video.videoWidth) || 180;
+  ana.width = AW; ana.height = AH;
+  clipCanvas.width = CLIP_W; clipCanvas.height = Math.round(CLIP_W * video.videoHeight / video.videoWidth) || 270;
+  gray = new Float32Array(AW * AH); fg = new Uint8Array(AW * AH); labels = new Int32Array(AW * AH); stack = new Int32Array(AW * AH);
+  setCalib(demo ? { corners: demo.corners, demo: true } : savedCalib, false);
+  schedule();
+}
+
+function schedule() {
+  if (!running) return;
+  if (video.requestVideoFrameCallback) video.requestVideoFrameCallback((t, meta) => { onFrame(performance.now()); schedule(); });
+  else requestAnimationFrame(() => { onFrame(performance.now()); schedule(); });
+}
+
+// ---- calibration ---------------------------------------------------------------------------------------------------
+function setCalib(c, save) {
+  calib = c;
+  cal = null; mask = null;
+  if (c && c.corners && c.corners.length === 5 && running) {
+    cal = C.calibration(c.corners.map(([x, y]) => [x * AW, y * AH]));
+    buildMask();
+  }
+  if (save && c && !c.demo) savedCalib = c;
+  if (save && c && !c.demo) fetch('/api/cam/calib', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(c) });
+  renderStatus();
+}
+function pointIn(x, y, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function buildMask() {
+  const roi = C.grow(ROI_IN).map(([x, y]) => cal.px(x, y));
+  mask = new Uint8Array(AW * AH); maskArea = 0;
+  for (let y = 0; y < AH; y++) for (let x = 0; x < AW; x++) if (pointIn(x + 0.5, y + 0.5, roi)) { mask[y * AW + x] = 1; maskArea++; }
+  maskArea = maskArea || 1;
+}
+function startCalibrating() {
+  if (!running) return status('Start the video first, then calibrate.');
+  calibrating = [];
+  $('stage').classList.add('calibrating');
+  if (view !== 'camera') setView('camera');
+  banner();
+}
+function banner() {
+  const b = $('banner');
+  if (!calibrating) { b.hidden = true; return; }
+  b.hidden = false;
+  b.textContent = `Calibrate ${calibrating.length + 1}/5: click the RIM's ${C.CORNER_NAMES[calibrating.length]}` +
+    (calibrating.length === 0 ? ' (near = the flat side, toward the shooter). Esc cancels.' : '');
+}
+overlay.addEventListener('click', (e) => {
+  if (!calibrating) return;
+  const p = toFrame(e);
+  if (!p) return;
+  calibrating.push(p);
+  if (calibrating.length < 5) return banner();
+  const c = { corners: calibrating, savedAt: new Date().toISOString(), w: video.videoWidth, h: video.videoHeight };
+  calibrating = null;
+  $('stage').classList.remove('calibrating');
+  banner();
+  setCalib(c, true);
+  const msg = cal.err > 1.5 ? `Those corners don't fit the CELL shape well (off by ${cal.err.toFixed(1)} in). Check the order and calibrate again.`
+                            : `Calibrated: the rim is ${(cal.pxPerIn * 20 * video.videoWidth / AW).toFixed(0)} px wide in the camera.`;
+  $('why').textContent = msg;
+});
+
+// where the video sits inside the stage (object-fit: contain), in CSS px
+function videoRect() {
+  const r = $('stage').getBoundingClientRect(), vw = video.videoWidth || 16, vh = video.videoHeight || 9;
+  const s = Math.min(r.width / vw, r.height / vh);
+  return { x: (r.width - vw * s) / 2, y: (r.height - vh * s) / 2, w: vw * s, h: vh * s, r };
+}
+function toFrame(e) {
+  const v = videoRect();
+  const x = (e.clientX - v.r.left - v.x) / v.w, y = (e.clientY - v.r.top - v.y) / v.h;
+  return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? [x, y] : null;
+}
+
+// ---- per-frame detection ----------------------------------------------------------------------------------------------
+function onFrame(t, src = video) {  // src: the video, or (for testing) the Demo's canvas directly
+  fps.n++;
+  if (t - fps.since > 1000) { fps.value = fps.n * 1000 / (t - fps.since); fps.n = 0; fps.since = t; renderStatus(); }
+  if (!(src.videoWidth || src.width)) return;
+  // keep a short clip for review
+  cctx.drawImage(src, 0, 0, clipCanvas.width, clipCanvas.height);
+  clipCanvas.toBlob((blob) => { if (blob) clipBuf.push({ t, blob }); }, 'image/jpeg', 0.62);
+  while (clipBuf.length && clipBuf[0].t < t - KEEP_MS) clipBuf.shift();
+
+  actx.drawImage(src, 0, 0, AW, AH);
+  const d = actx.getImageData(0, 0, AW, AH).data;
+  for (let i = 0, j = 0; i < gray.length; i++, j += 4) gray[i] = 0.3 * d[j] + 0.59 * d[j + 1] + 0.11 * d[j + 2];
+  if (!bg) { bg = Float32Array.from(gray); drawOverlay(t, []); return; }
+  let moving = 0;
+  for (let i = 0; i < gray.length; i++) {
+    const on = (!mask || mask[i]) && Math.abs(gray[i] - bg[i]) > threshold ? 1 : 0;
+    fg[i] = on; moving += on;
+    bg[i] += (on ? BG_SLOW : BG_FAST) * (gray[i] - bg[i]);
+  }
+  let cands = [];
+  // a person, a robot or the lights changing: too much moving to pick out a ball
+  const busy = moving > maskArea * 0.3;
+  if (cal && !busy) {
+    const r = C.BALL_R * cal.pxPerIn, a0 = Math.PI * r * r;
+    // ball-sized: wide limits, since a ball rising toward an overhead camera looks bigger
+    cands = blobs().filter((b) => b.area >= Math.max(6, a0 * 0.1) && b.area <= a0 * 6);
+    cands = dropStill(cands, r);
+    if (detecting) follow(cands, t, r);
+  }
+  drawOverlay(t, cands, busy);
+}
+
+function blobs() {
+  labels.fill(0);
+  const out = [];
+  let id = 0;
+  for (let i = 0; i < fg.length; i++) {
+    if (!fg[i] || labels[i]) continue;
+    id++;
+    let sp = 0, area = 0, sx = 0, sy = 0;
+    stack[sp++] = i; labels[i] = id;
+    while (sp) {
+      const j = stack[--sp], x = j % AW, y = (j / AW) | 0;
+      area++; sx += x; sy += y;
+      if (x > 0 && fg[j - 1] && !labels[j - 1]) { labels[j - 1] = id; stack[sp++] = j - 1; }
+      if (x < AW - 1 && fg[j + 1] && !labels[j + 1]) { labels[j + 1] = id; stack[sp++] = j + 1; }
+      if (y > 0 && fg[j - AW] && !labels[j - AW]) { labels[j - AW] = id; stack[sp++] = j - AW; }
+      if (y < AH - 1 && fg[j + AW] && !labels[j + AW]) { labels[j + AW] = id; stack[sp++] = j + AW; }
+    }
+    out.push({ x: sx / area + 0.5, y: sy / area + 0.5, area });
+  }
+  return out;
+}
+
+// Something that sits in the same place for 3 frames (a ball resting in the cell, the gap left when one is picked up)
+// isn't a flying ball: fold it into the background. The ball being followed is left alone so it can end as "stopped".
+function dropStill(cands, r) {
+  const keep = [];
+  for (const c of cands) {
+    const still = recent.length >= 3 && recent.every((frame) => frame.some((p) => Math.hypot(p.x - c.x, p.y - c.y) < 0.35 * r));
+    const mine = cur && Math.hypot(cur.pts.at(-1).x - c.x, cur.pts.at(-1).y - c.y) < 1.5 * r;
+    if (still && !mine) absorb(c.x, c.y, Math.sqrt(c.area / Math.PI) * 1.6);
+    else keep.push(c);
+  }
+  recent.push(cands.map((c) => ({ x: c.x, y: c.y })));
+  if (recent.length > 3) recent.shift();
+  return keep;
+}
+
+function follow(cands, t, r) {
+  if (!cur) {
+    if (!cands.length) return;
+    const b = cands.reduce((a, c) => (c.area > a.area ? c : a));
+    cur = { pts: [{ t, x: b.x, y: b.y }], missing: 0, r };
+    return;
+  }
+  const last = cur.pts.at(-1), prev = cur.pts.at(-2) || last;
+  const vx = last.x - prev.x, vy = last.y - prev.y, px = last.x + vx * (cur.missing + 1), py = last.y + vy * (cur.missing + 1);
+  const gate = Math.max(3 * r, Math.hypot(vx, vy) * 2.5 + 2 * r);
+  let best = null, bd = Infinity;
+  for (const c of cands) { const dd = Math.hypot(c.x - px, c.y - py); if (dd < gate && dd < bd) { bd = dd; best = c; } }
+  if (best) {
+    cur.pts.push({ t, x: best.x, y: best.y }); cur.missing = 0;
+    // resting: hasn't moved for ~0.3 s (a bounce turning around is slow for a frame or two, not this long)
+    const tail = cur.pts.filter((p) => p.t >= t - STILL_MS);
+    if (cur.pts.length >= 6 && tail.length >= 4 && tail[0].t <= t - STILL_MS * 0.8 &&
+        tail.every((p) => Math.hypot(p.x - best.x, p.y - best.y) < 0.3 * r)) return endTrack('stopped', t);
+  } else if (++cur.missing > MISS_FRAMES) return endTrack('lost', t);
+  if (t - cur.pts[0].t > 5000) endTrack('too long', t);
+}
+
+function absorb(x, y, rad) { // fold a spot into the background (a ball that landed and is sitting still)
+  for (let yy = Math.max(0, Math.floor(y - rad)); yy < Math.min(AH, y + rad); yy++)
+    for (let xx = Math.max(0, Math.floor(x - rad)); xx < Math.min(AW, x + rad); xx++) { const i = yy * AW + xx; bg[i] = gray[i]; }
+}
+
+function endTrack(reason, t) {
+  const tr = cur; cur = null;
+  const end = tr.pts.at(-1);
+  if (reason === 'stopped') absorb(end.x, end.y, tr.r * 2); // it's resting now: part of the background
+  const travel = Math.max(...tr.pts.map((p) => Math.hypot(p.x - tr.pts[0].x, p.y - tr.pts[0].y))); // farthest from the start (a bounce comes back)
+  if (tr.pts.length < MIN_PTS || travel < tr.r * 1.5) return; // noise, or something that never really moved
+  const res = classify(tr, reason);
+  lastTrack = { pts: tr.pts, res }; lastTrackUntil = t + 2500;
+  const t0 = tr.pts[0].t, t1 = end.t;
+  const shot = {
+    ms: Math.round(now() - (performance.now() - t1)), t0: Math.round(now() - (performance.now() - t0)),
+    spot: spot.n, label: spot.label, source: 'cam',
+    outcome: res.outcome, miss: res.miss, past: res.past, x_in: res.key[0], y_in: res.key[1],
+    auto: { outcome: res.outcome, miss: res.miss }, conf: res.conf, reason: res.why, end: reason, reviewed: false,
+    track: tr.pts.map((p) => [Math.round(p.t - t0), +(p.x / AW).toFixed(4), +(p.y / AH).toFixed(4)]),
+    rim: calib.corners,
+  };
+  showCall(shot);
+  setTimeout(() => upload(shot, t0, t1), POST_MS);
+}
+
+// ---- calling the ball ---------------------------------------------------------------------------------------------------
+// Path in cell inches (y down: negative = toward the far point). Overhead, height is a guess, so: stopping inside = in;
+// crossing the opening and carrying on past the far rim = far (over); turning back near a rim = hit that rim; passing
+// beside = left / right by the gap; dying at the near rim without getting in = near (short / under). Unsure = review.
+function classify(tr, endReason) {
+  const raw = tr.pts.map((p) => cal.cell(p.x, p.y));
+  const P = raw.map((_, i) => { // light smoothing
+    const a = raw[Math.max(0, i - 1)], b = raw[i], c = raw[Math.min(raw.length - 1, i + 1)];
+    return [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3];
+  });
+  const W = P.map(([x, y]) => C.where(x, y));
+  const n = P.length, endW = W[n - 1], endP = P[n - 1];
+  let iMin = 0;
+  W.forEach((w, i) => { if (w.d < W[iMin].d) iMin = i; });
+  const minD = W[iMin].d, wentIn = minD < -1.5;
+  let rev = -1; // first sharp turn back
+  for (let i = 2; i < n - 2 && rev < 0; i++) {
+    const bx = P[i][0] - P[i - 2][0], by = P[i][1] - P[i - 2][1], ax = P[i + 2][0] - P[i][0], ay = P[i + 2][1] - P[i][1];
+    const lb = Math.hypot(bx, by), la = Math.hypot(ax, ay);
+    if (lb > 0.8 && la > 0.8 && (bx * ax + by * ay) / (lb * la) < -0.3) rev = i;
+  }
+  const r = (outcome, miss, past, key, conf, why) => ({ outcome, miss, past: past == null ? null : +past.toFixed(1), key: key.map((v) => +v.toFixed(1)), conf, why });
+  const short = n < 8;
+  if (minD > 12) return r('airball', '', null, P[iMin], 'low', 'Never came within a foot of the rim.');
+  if (endReason === 'stopped' && endW.d < 0) return r('hit', '', 0, endP, 'high', 'Came to rest inside the cell.');
+  if (rev >= 0 && Math.abs(W[rev].d) < 4) {
+    if (endW.d < -1) return r('hit', '', 0, endP, 'low', `Bounced off the ${NAMES[W[rev].rim].toLowerCase()} rim and ended inside: check it went in.`);
+    return r(W[rev].rim, 'close', Math.max(0, W[rev].d), P[rev], short ? 'low' : 'high', `Turned back at the ${NAMES[W[rev].rim].toLowerCase()} rim.`);
+  }
+  if (wentIn && endW.rim === 'over' && endW.d > 1)
+    return r('over', endW.d > 4 ? 'off' : 'close', endW.d, endP, endW.d > 4 ? 'high' : 'low', 'Crossed the opening and kept going past the far rim.');
+  if (wentIn && endW.d < 0) return r('hit', '', 0, endP, 'low', 'Disappeared inside the cell (dropped in?).');
+  if (!wentIn && minD > 0) {
+    const rim = W[iMin].rim, miss = C.missSize(minD);
+    if (rim === 'left' || rim === 'right')
+      return r(rim, miss, minD, P[iMin], short ? 'low' : 'high', `Went past the ${rim} side, ${minD.toFixed(1)} in from the rim.`);
+    if (rim === 'under') return r('under', miss, minD, P[iMin], 'low', 'Stopped at the near rim without getting in (short, or under the cell).');
+    return r('over', miss, minD, P[iMin], 'low', 'Went past the far end without crossing the opening.');
+  }
+  return r(endW.rim, C.missSize(Math.max(0, endW.d)), Math.max(0, endW.d), endP, 'low', "Couldn't tell: please check the clip.");
+}
+
+// ---- saving ----------------------------------------------------------------------------------------------------------
+const toB64 = (blob) => new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result.split(',')[1]); fr.readAsDataURL(blob); });
+async function upload(shot, t0, t1) {
+  const frames = clipBuf.filter((f) => f.t >= t0 - PRE_MS && f.t <= t1 + POST_MS);
+  const clip = { w: clipCanvas.width, h: clipCanvas.height, t0, frames: await Promise.all(frames.map(async (f) => ({ t: Math.round(f.t - t0), d: await toB64(f.blob) }))) };
+  try {
+    const r = await fetch('/api/cam/shots', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shot, clip }) });
+    if (!r.ok) throw new Error(r.status);
+  } catch (e) { $('why').textContent = 'Could not save that ball to the server.'; }
+}
+async function addManual(outcome) {
+  const shot = { ms: now(), spot: spot.n, label: spot.label, source: 'manual', outcome, miss: '', auto: null, conf: 'high', reason: 'Added by hand.', reviewed: true };
+  await fetch('/api/cam/shots', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shot }) });
+}
+
+// ---- drawing ---------------------------------------------------------------------------------------------------------
+function drawOverlay(t, cands, busy) {
+  const dpr = devicePixelRatio || 1, r = $('stage').getBoundingClientRect();
+  if (overlay.width !== Math.round(r.width * dpr)) { overlay.width = Math.round(r.width * dpr); overlay.height = Math.round(r.height * dpr); }
+  octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  octx.clearRect(0, 0, r.width, r.height);
+  if (view !== 'camera') return;
+  const v = videoRect(), sx = v.w / AW, sy = v.h / AH;
+  const P = (x, y) => [v.x + x * sx, v.y + y * sy];
+  if ($('showMask').checked && fg) {
+    octx.fillStyle = 'rgba(255,199,44,.55)';
+    for (let y = 0; y < AH; y += 1) for (let x = 0; x < AW; x += 1) if (fg[y * AW + x]) { const [a, b] = P(x, y); octx.fillRect(a, b, sx, sy); }
+  }
+  const poly = (pts, stroke, w, dash) => {
+    octx.beginPath(); pts.forEach(([x, y], i) => { const [a, b] = P(x, y); i ? octx.lineTo(a, b) : octx.moveTo(a, b); }); octx.closePath();
+    octx.setLineDash(dash || []); octx.strokeStyle = stroke; octx.lineWidth = w; octx.stroke(); octx.setLineDash([]);
+  };
+  if (cal) {
+    poly(C.grow(ROI_IN).map(([x, y]) => cal.px(x, y)), 'rgba(255,255,255,.18)', 1, [6, 6]);
+    poly(C.POLY.map(([x, y]) => cal.px(x, y)), 'rgba(229,56,59,.9)', 2.5);
+  }
+  if (calibrating) {
+    calibrating.forEach(([x, y], i) => {
+      const [a, b] = P(x * AW, y * AH);
+      octx.fillStyle = '#ffc72c'; octx.beginPath(); octx.arc(a, b, 6, 0, 7); octx.fill();
+      octx.fillStyle = '#000'; octx.font = 'bold 10px system-ui'; octx.textAlign = 'center'; octx.fillText(i + 1, a, b + 3.5);
+    });
+  }
+  for (const c of cands) {
+    const [a, b] = P(c.x, c.y);
+    octx.strokeStyle = 'rgba(255,199,44,.9)'; octx.lineWidth = 1.5; octx.beginPath(); octx.arc(a, b, Math.sqrt(c.area / Math.PI) * sx, 0, 7); octx.stroke();
+  }
+  const path = (pts, stroke) => {
+    octx.beginPath(); pts.forEach((p, i) => { const [a, b] = P(p.x, p.y); i ? octx.lineTo(a, b) : octx.moveTo(a, b); });
+    octx.strokeStyle = stroke; octx.lineWidth = 3; octx.stroke();
+  };
+  if (lastTrack && t < lastTrackUntil) path(lastTrack.pts, color(lastTrack.res.outcome));
+  if (cur) path(cur.pts, '#ffc72c');
+  if (busy) { octx.fillStyle = 'rgba(229,56,59,.9)'; octx.font = 'bold 14px system-ui'; octx.textAlign = 'left'; octx.fillText('Too much moving: paused', v.x + 10, v.y + v.h - 12); }
+  if (!cal && running && !calibrating) { octx.fillStyle = '#ffc72c'; octx.font = 'bold 15px system-ui'; octx.textAlign = 'center'; octx.fillText('Not calibrated: press Calibrate and click the 5 rim corners', v.x + v.w / 2, v.y + 28); }
+}
+
+function drawViz() {
+  const svg = $('viz');
+  const mine = shots.filter((s) => !s.deleted && s.spot === spot.n && sameDay(s.ms) && s.x_in != null);
+  const latest = shots.filter((s) => !s.deleted && s.source === 'cam').at(-1);
+  const trackPts = latest && latest.track && latest.rim ? (() => {
+    const c = C.calibration(latest.rim.map(([x, y]) => [x, y]));
+    return latest.track.map(([, x, y]) => c.cell(x, y));
+  })() : [];
+  svg.innerHTML = `
+    <rect x="-22" y="-17" width="44" height="36" fill="#100f0b"/>
+    <g fill="#6b6553" font-size="1.7" font-weight="700" text-anchor="middle">
+      <text x="0" y="-14.8">FAR · HIGH</text><text x="0" y="18.3">NEAR · SHORT</text>
+      <text x="-20" y=".6" transform="rotate(-90 -20 0)">LEFT</text><text x="20" y=".6" transform="rotate(90 20 0)">RIGHT</text></g>
+    <polygon points="${C.pts(C.POLY)}" fill="#0a0a08"/>
+    ${mine.map((s) => `<circle cx="${s.x_in}" cy="${s.y_in}" r="1" fill="${color(s.outcome)}" opacity=".45"/>`).join('')}
+    ${trackPts.length ? `<polyline points="${C.pts(trackPts)}" fill="none" stroke="${color(latest.outcome)}" stroke-width=".5" stroke-linejoin="round"/>
+      <circle cx="${trackPts[0][0]}" cy="${trackPts[0][1]}" r=".6" fill="#8d8570"/>` : ''}
+    ${latest && latest.x_in != null ? `<circle cx="${latest.x_in}" cy="${latest.y_in}" r="${C.BALL_R}" fill="${color(latest.outcome)}" fill-opacity=".35" stroke="${color(latest.outcome)}" stroke-width=".4"/>` : ''}
+    <polygon points="${C.pts(C.POLY)}" fill="none" stroke="var(--rim)" stroke-width="1" stroke-linejoin="round"/>
+    ${latest ? `<text x="-21" y="-14.8" fill="${color(latest.outcome)}" font-size="1.9" font-weight="800">${callText(latest)}</text>` : ''}`;
+}
+
+// ---- side panel ------------------------------------------------------------------------------------------------------
+const sameDay = (ms) => new Date(ms).toDateString() === new Date(now()).toDateString();
+const callText = (s) => NAMES[s.outcome] + (s.miss && s.outcome !== 'hit' ? ' · ' + SIZE_NAMES[s.miss] : '');
+function showCall(s) {
+  $('call').textContent = callText(s);
+  $('call').style.color = color(s.outcome);
+  $('why').innerHTML = '';
+  $('why').append(s.reason || '');
+  if (s.conf === 'low') $('why').insertAdjacentHTML('beforeend', '<span class="badge">needs a look</span>');
+  const tag = $('lastCallTag');
+  tag.hidden = false; tag.textContent = callText(s); tag.style.background = color(s.outcome);
+  clearTimeout(tag._t); tag._t = setTimeout(() => { tag.hidden = true; }, 3000);
+}
+function pct(list) {
+  const t = list.filter((s) => s.outcome !== 'misfire');
+  return t.length ? Math.round(100 * t.filter((s) => s.outcome === 'hit').length / t.length) + '%' : '-';
+}
+function renderSide() {
+  const today = shots.filter((s) => !s.deleted && sameDay(s.ms));
+  const here = today.filter((s) => s.spot === spot.n);
+  $('spotNo').textContent = '#' + spot.n;
+  $('spotPct').textContent = pct(here);
+  $('spotCount').textContent = `${here.filter((s) => s.outcome === 'hit').length} of ${here.length} in`;
+  $('dayPct').textContent = pct(today);
+  $('dayCount').textContent = `${today.filter((s) => s.outcome === 'hit').length} of ${today.length} in`;
+  $('chips').innerHTML = '';
+  for (const s of here.slice(-20)) {
+    const c = document.createElement('span');
+    c.className = 'chip' + (s.conf === 'low' && !s.reviewed ? ' unsure' : '');
+    c.style.background = color(s.outcome); c.textContent = callText(s);
+    $('chips').append(c);
+  }
+  $('reviewCount').textContent = shots.filter((s) => !s.deleted && s.conf === 'low' && !s.reviewed).length;
+  if (document.activeElement !== $('label')) $('label').value = spot.label;
+  if (view === 'map') drawViz();
+}
+function status(msg) { $('why').textContent = msg; }
+function renderStatus() {
+  const s = stream && stream.getVideoTracks()[0] ? stream.getVideoTracks()[0].getSettings() : null;
+  const src = !running ? 'stopped' : demo ? 'Demo' : s ? `${s.width}×${s.height} camera` : `${video.videoWidth}×${video.videoHeight} video file`;
+  $('status').innerHTML =
+    `<div><span class="dot ${running ? 'ok' : ''}"></span>Source: <b>${src}</b>${running ? ` · <b>${fps.value.toFixed(0)}</b> fps` : ''}</div>` +
+    `<div><span class="dot ${cal ? (cal.err > 1.5 ? 'bad' : 'ok') : 'bad'}"></span>Calibration: <b>${cal ? (calib.demo ? 'demo' : 'set') + (cal.err > 1.5 ? ' (corners look off)' : '') : 'not set'}</b></div>` +
+    `<div><span class="dot ${detecting && cal ? 'live' : ''}"></span>Watching for balls: <b>${detecting ? 'on' : 'off'}</b></div>`;
+}
+
+// ---- controls ----------------------------------------------------------------------------------------------------
+function setView(v) {
+  view = v; store('cam-view', v);
+  $('viz').toggleAttribute('hidden', v !== 'map'); // an <svg> has no .hidden property
+  $('viewBtn').textContent = v === 'map' ? 'Camera view' : 'Ball map';
+  if (v === 'map') drawViz();
+}
+$('startBtn').onclick = start;
+$('viewBtn').onclick = () => setView(view === 'map' ? 'camera' : 'map');
+$('calBtn').onclick = startCalibrating;
+$('detBtn').onclick = () => { detecting = !detecting; cur = null; $('detBtn').classList.toggle('on', detecting); $('detBtn').textContent = detecting ? 'Watching' : 'Paused'; renderStatus(); };
+$('fsBtn').onclick = () => Sync.toggleFullscreen();
+$('sens').value = 68 - threshold;
+$('sens').oninput = () => { threshold = 68 - Number($('sens').value); store('cam-sens', threshold); };
+$('newSpot').onclick = () => { spot = { n: spot.n + 1, label: '' }; store('cam-spot', spot); renderSide(); };
+$('label').addEventListener('input', () => { spot.label = $('label').value; store('cam-spot', spot); });
+document.querySelectorAll('[data-add]').forEach((b) => (b.onclick = () => addManual(b.dataset.add)));
+document.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') { if (e.key === 'Enter') e.target.blur(); return; }
+  if (e.key === 'Escape' && calibrating) { calibrating = null; $('stage').classList.remove('calibrating'); banner(); }
+  const k = e.key.toLowerCase();
+  if (k === 'v') setView(view === 'map' ? 'camera' : 'map');
+  if (k === 'c') startCalibrating();
+  if (k === 'w') $('detBtn').click();
+  if (k === 'n') $('newSpot').click();
+  if (k === 'f') $('fsBtn').click();
+});
+
+async function loadShots() {
+  try { shots = await (await fetch('/api/cam/shots', { cache: 'no-store' })).json(); } catch {}
+  renderSide();
+}
+new EventSource('/events').addEventListener('cam', loadShots);
+
+// ---- demo: a fake camera with balls flying at a drawn cell, so all of this can be tried before the camera is up ---------
+function makeDemo() {
+  const cv = document.createElement('canvas'); cv.width = 1280; cv.height = 720;
+  const g = cv.getContext('2d');
+  // a camera above and in front of the cell, looking down at it
+  const P = (x, y) => { const w = 1 + 0.018 * y; return [(640 + 22 * x + 2 * y) / w, (330 + 17 * y) / w]; };
+  const noise = document.createElement('canvas'); noise.width = 1280; noise.height = 720;
+  const ng = noise.getContext('2d'); ng.fillStyle = '#26231d'; ng.fillRect(0, 0, 1280, 720);
+  for (let i = 0; i < 2500; i++) { ng.fillStyle = `rgba(${90 + Math.random() * 60},${80 + Math.random() * 50},60,.25)`; ng.fillRect(Math.random() * 1280, Math.random() * 720, 3, 3); }
+  // each fake shot: points in cell inches over time (y down), then what happens at the end
+  const lerpPath = (a, b, steps) => Array.from({ length: steps }, (_, i) => [a[0] + (b[0] - a[0]) * i / (steps - 1), a[1] + (b[1] - a[1]) * i / (steps - 1)]);
+  const SHOTS = [
+    { name: 'in', path: [...lerpPath([2, 24], [1, 1], 16), ...Array(40).fill([1, 1])] },
+    { name: 'over', path: lerpPath([-1, 24], [-2, -26], 26) },
+    { name: 'near rim', path: [...lerpPath([3, 24], [3, 8.5], 12), ...lerpPath([3, 8.5], [5, 22], 12)] },
+    { name: 'left', path: lerpPath([-14, 24], [-15, -20], 24) },
+    { name: 'right close', path: lerpPath([12, 24], [12.4, -18], 24) },
+  ];
+  let k = 0, f = -20, timer = null; // f < 0: pause between shots
+  const frame = () => {
+    g.drawImage(noise, 0, 0);
+    // cell: walls then rim
+    g.lineJoin = 'round';
+    g.beginPath(); C.POLY.forEach(([x, y], i) => { const [a, b] = P(x, y); i ? g.lineTo(a, b) : g.moveTo(a, b); }); g.closePath();
+    g.fillStyle = '#121212'; g.fill(); g.strokeStyle = '#e5383b'; g.lineWidth = 16; g.stroke();
+    const s = SHOTS[k % SHOTS.length];
+    if (f >= 0 && f < s.path.length) {
+      const [x, y] = s.path[f], [a, b] = P(x, y), [a2] = P(x + 2.8, y);
+      g.fillStyle = '#f2d32b'; g.beginPath(); g.arc(a, b, Math.abs(a2 - a), 0, 7); g.fill();
+    }
+    g.fillStyle = 'rgba(255,255,255,.5)'; g.font = '20px system-ui'; g.fillText(`DEMO · next fake shot: ${s.name}`, 20, 700);
+    f++;
+    if (f >= s.path.length) { k++; f = -25; }
+  };
+  timer = setInterval(frame, 1000 / 30);
+  frame();
+  return { stream: cv.captureStream(30), stop: () => clearInterval(timer), step: frame, canvas: cv,
+           corners: C.POLY.map(([x, y]) => { const [a, b] = P(x, y); return [a / 1280, b / 720]; }) };
+}
+
+// ---- go ------------------------------------------------------------------------------------------------------------
+(async () => {
+  setView(view);
+  await listSources();
+  try { const c = await (await fetch('/api/cam/calib', { cache: 'no-store' })).json(); if (c) savedCalib = calib = c; } catch {}
+  renderStatus();
+  loadShots();
+  new ResizeObserver(() => drawOverlay(performance.now(), [])).observe($('stage'));
+})();
+</script>
+</body>
+</html>

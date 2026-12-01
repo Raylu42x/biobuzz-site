@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0d0c09">
+<title>BIOBUZZ Split screen</title>
+<!--
+  Two site pages side by side on one screen (the TV): by default the match timer on the left and the camera on the right.
+  Each side is the real page in a frame, so everything on it works (camera, clicks, keys: click a side first so its
+  keys go to it). Drag the bar between them to resize. The bar at the top picks the pages, swaps them, stacks them
+  top/bottom and goes fullscreen; in fullscreen it hides and comes back when the mouse touches the top edge.
+  Bookmarkable: /split?left=timer&right=cam&split=40&stack=0 (split = left/top share in %).
+-->
+<style>
+  :root { --bg: #0d0c09; --panel: #181610; --line: #2d2a20; --text: #f4efe2; --muted: #8d8570; --honey: #ffc72c; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--text); font: 13px/1.3 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         display: flex; flex-direction: column; overflow: hidden; }
+  .bar { display: flex; align-items: center; gap: 8px; padding: 5px 10px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; z-index: 5; }
+  .bar .home { color: var(--honey); font-weight: 800; letter-spacing: .12em; text-decoration: none; margin-right: 6px; }
+  .bar .sp { flex: 1; }
+  .bar .muted { color: var(--muted); }
+  button, select { font: inherit; color: var(--text); background: #100f0b; border: 1px solid var(--line); border-radius: 8px; padding: 4px 9px; }
+  button { font-weight: 700; cursor: pointer; }
+  button:hover, select:hover { border-color: var(--muted); }
+  button.on { border-color: var(--honey); color: var(--honey); }
+  /* fullscreen: the bar floats over the top and only shows when the mouse reaches the top edge */
+  body.fs .bar { position: fixed; left: 0; right: 0; top: 0; transform: translateY(-100%); transition: transform .15s; }
+  body.fs .bar.peek { transform: none; }
+  .hot { position: fixed; left: 0; right: 0; top: 0; height: 6px; z-index: 4; display: none; }
+  body.fs .hot { display: block; }
+
+  .panes { flex: 1; min-height: 0; display: flex; }
+  body.stack .panes { flex-direction: column; }
+  .pane { position: relative; min-width: 0; min-height: 0; }
+  .pane iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--bg); }
+  .divider { flex: 0 0 8px; background: var(--line); cursor: col-resize; position: relative; }
+  body.stack .divider { cursor: row-resize; }
+  .divider::after { content: ""; position: absolute; inset: 0; margin: auto; width: 2px; height: 40px; background: var(--muted); border-radius: 2px; }
+  body.stack .divider::after { width: 40px; height: 2px; }
+  .divider:hover, .divider.drag { background: var(--honey); }
+  /* while dragging, frames would swallow the mouse moves */
+  body.dragging iframe { pointer-events: none; }
+</style>
+</head>
+<body>
+<div class="hot" id="hot"></div>
+<div class="bar" id="bar">
+  <a class="home" href="/">BIOBUZZ</a>
+  <span class="muted" id="firstLabel">Left</span><select id="left"></select>
+  <button id="swap" title="Swap sides">⇄</button>
+  <span class="muted" id="secondLabel">Right</span><select id="right"></select>
+  <button id="stack">Top / bottom</button>
+  <button data-split="35">35 / 65</button>
+  <button data-split="50">50 / 50</button>
+  <button data-split="65">65 / 35</button>
+  <span class="sp"></span>
+  <span class="muted">Click a side before using its keys</span>
+  <button id="fs">Fullscreen</button>
+</div>
+<div class="panes" id="panes">
+  <div class="pane" id="paneA"><iframe id="frameA" allow="camera; microphone; fullscreen; autoplay"></iframe></div>
+  <div class="divider" id="divider" title="Drag to resize"></div>
+  <div class="pane" id="paneB"><iframe id="frameB" allow="camera; microphone; fullscreen; autoplay"></iframe></div>
+</div>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const PAGES = {
+  timer: ['Timer', '/timer?display'],
+  cam: ['Camera', '/cam'],
+  review: ['Camera review', '/cam-review'],
+  score: ['Score', '/score'],
+  v2: ['Shot tracker v2', '/shot-tracker-v2'],
+  v1: ['Shot tracker', '/shot-tracker'],
+  data: ['Logs & data', '/data'],
+  home: ['Home', '/'],
+};
+const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
+const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+
+const q = new URLSearchParams(location.search);
+const cfg = load('split-cfg', { left: 'timer', right: 'cam', split: 40, stack: false });
+if (PAGES[q.get('left')]) cfg.left = q.get('left');
+if (PAGES[q.get('right')]) cfg.right = q.get('right');
+if (q.has('split')) cfg.split = Number(q.get('split')) || cfg.split;
+if (q.has('stack')) cfg.stack = q.get('stack') === '1';
+
+for (const sel of [$('left'), $('right')]) sel.innerHTML = Object.entries(PAGES).map(([k, [name]]) => `<option value="${k}">${name}</option>`).join('');
+
+function setFrame(frame, key) {
+  const url = PAGES[key][1];
+  if (frame.dataset.key !== key) { frame.dataset.key = key; frame.src = url; }
+}
+// frame A and frame B never move in the page (moving a frame reloads it, which would restart the camera);
+// swapping just flips which one is drawn first
+let aFirst = true;
+const first = () => (aFirst ? 'A' : 'B'), second = () => (aFirst ? 'B' : 'A');
+function render() {
+  cfg.split = Math.min(85, Math.max(15, cfg.split));
+  $('left').value = cfg.left; $('right').value = cfg.right;
+  setFrame($('frame' + first()), cfg.left); setFrame($('frame' + second()), cfg.right);
+  document.body.classList.toggle('stack', cfg.stack);
+  $('stack').classList.toggle('on', cfg.stack);
+  $('firstLabel').textContent = cfg.stack ? 'Top' : 'Left';
+  $('secondLabel').textContent = cfg.stack ? 'Bottom' : 'Right';
+  const p1 = $('pane' + first()), p2 = $('pane' + second());
+  p1.style.order = 0; $('divider').style.order = 1; p2.style.order = 2;
+  p1.style.flex = `0 0 calc(${cfg.split}% - 4px)`;
+  p2.style.flex = '1 1 0';
+  store('split-cfg', cfg);
+}
+$('left').onchange = () => { cfg.left = $('left').value; render(); };
+$('right').onchange = () => { cfg.right = $('right').value; render(); };
+$('swap').onclick = () => {
+  [cfg.left, cfg.right] = [cfg.right, cfg.left];
+  aFirst = !aFirst;
+  cfg.split = 100 - cfg.split;
+  render();
+};
+$('stack').onclick = () => { cfg.stack = !cfg.stack; render(); };
+document.querySelectorAll('[data-split]').forEach((b) => (b.onclick = () => { cfg.split = Number(b.dataset.split); render(); }));
+
+// drag the divider
+const divider = $('divider');
+divider.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  try { divider.setPointerCapture(e.pointerId); } catch {}
+  divider.classList.add('drag'); document.body.classList.add('dragging');
+});
+divider.addEventListener('pointermove', (e) => {
+  if (!divider.classList.contains('drag')) return;
+  const r = $('panes').getBoundingClientRect();
+  cfg.split = cfg.stack ? ((e.clientY - r.top) / r.height) * 100 : ((e.clientX - r.left) / r.width) * 100;
+  render();
+});
+const endDrag = () => { divider.classList.remove('drag'); document.body.classList.remove('dragging'); };
+divider.addEventListener('pointerup', endDrag);
+divider.addEventListener('pointercancel', endDrag);
+divider.addEventListener('dblclick', () => { cfg.split = 50; render(); });
+
+// fullscreen: the button here, F in either page, or a page's own Fullscreen button (they post a message up)
+const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+function toggleFs() {
+  const r = document.documentElement;
+  try {
+    if (fsEl()) (document.exitFullscreen || document.webkitExitFullscreen).call(document)?.catch?.(() => {});
+    else (r.requestFullscreen || r.webkitRequestFullscreen).call(r)?.catch?.(() => {});
+  } catch {}
+}
+function renderFs() {
+  // kiosk mode (no browser bars at all) counts as fullscreen too
+  const full = !!fsEl() || (window.innerHeight >= screen.height - 2 && window.innerWidth >= screen.width - 2);
+  document.body.classList.toggle('fs', full);
+  $('fs').textContent = fsEl() ? 'Exit fullscreen' : 'Fullscreen';
+}
+$('fs').onclick = toggleFs;
+document.addEventListener('fullscreenchange', renderFs);
+document.addEventListener('webkitfullscreenchange', renderFs);
+window.addEventListener('resize', renderFs);
+window.addEventListener('message', (e) => {
+  if (e.origin === location.origin && e.data && e.data.biobuzz === 'fullscreen') toggleFs();
+});
+document.addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'f' && e.target.tagName !== 'SELECT') toggleFs(); });
+
+// in fullscreen the bar peeks out when the mouse touches the top edge, and hides again when it leaves
+let peekTimer = null;
+const peek = (on) => { clearTimeout(peekTimer); if (on) $('bar').classList.add('peek'); else peekTimer = setTimeout(() => $('bar').classList.remove('peek'), 600); };
+$('hot').addEventListener('mouseenter', () => peek(true));
+$('hot').addEventListener('click', () => peek(true)); // touch screens: tap the top edge
+$('bar').addEventListener('mouseenter', () => peek(true));
+$('bar').addEventListener('mouseleave', () => peek(false));
+
+render();
+renderFs();
+</script>
+</body>
+</html>

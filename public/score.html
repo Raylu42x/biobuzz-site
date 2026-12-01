@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0c09">
+<title>BIOBUZZ Score</title>
+<link rel="stylesheet" href="/common.css">
+<!--
+  Score calculator for one alliance in a BIOBUZZ match, with point values from Game Manual Table 10-2 (TU05)
+  and RP thresholds from Table 10-3. Save a match and it goes to data/scores.json on the server, shared by
+  every device, so the history table tracks how we do over the season.
+-->
+<style>
+  :root {
+    --bg: #0d0c09; --panel: #181610; --line: #2d2a20; --text: #f4efe2; --muted: #8d8570;
+    --honey: #ffc72c; --auto: #5ac8fa; --teleop: #ffc72c; --pen: #ff453a; --good: #32d74b;
+    --red: #ff453a; --blue: #2a7de1;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  h1 { margin: 4px 0 0; font-size: 1.3rem; letter-spacing: .08em; }
+  h2 { margin: 0 0 10px; font-size: .85rem; letter-spacing: .2em; text-transform: uppercase; color: var(--c, var(--muted)); }
+  .muted { color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+  .card.auto { border-top: 3px solid var(--auto); --c: var(--auto); }
+  .card.teleop { border-top: 3px solid var(--teleop); --c: var(--teleop); }
+  .card.pen { border-top: 3px solid var(--pen); --c: var(--pen); }
+  .item { display: grid; grid-template-columns: 1fr auto 3.2em; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .item:last-of-type { border-bottom: 0; }
+  .item .what small { display: block; color: var(--muted); font-size: .78rem; }
+  .item .sub { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .item .sub.on { color: var(--text); }
+  .step { display: flex; align-items: center; gap: 4px; }
+  .step button { width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-size: 1.2rem; font-weight: 700; cursor: pointer; touch-action: manipulation; }
+  .step input { width: 3.2em; height: 40px; text-align: center; font: inherit; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; -moz-appearance: textfield; }
+  .step input::-webkit-inner-spin-button, .step input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  .total { display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: flex-end; }
+  .total .big { font-size: clamp(3rem, 12vw, 5rem); font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; color: var(--honey); }
+  .total .part b { display: block; font-size: 1.5rem; font-variant-numeric: tabular-nums; }
+  .rps { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .rp { padding: 5px 12px; border-radius: 20px; border: 1px solid var(--line); color: var(--muted); font-size: .85rem; font-weight: 600; }
+  .rp.on { border-color: var(--good); color: var(--good); }
+  .rp.lose { border-color: var(--pen); color: var(--pen); }
+  label.f { display: grid; gap: 4px; font-size: .8rem; color: var(--muted); }
+  .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+  .fields input, .fields select, .fields textarea { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; width: 100%; color-scheme: dark; }
+  textarea { resize: vertical; min-height: 42px; }
+  .btn { font: inherit; font-weight: 800; padding: 12px 18px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
+  .btn.go { background: var(--honey); color: #1a1500; border-color: var(--honey); }
+  .btn.small { padding: 6px 12px; font-size: .85rem; border-radius: 9px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .tablewrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: .9rem; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 500; font-size: .8rem; }
+  td.notes { white-space: normal; min-width: 160px; color: var(--muted); }
+  .x { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 1rem; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .stats div b { display: block; font-size: 1.6rem; font-variant-numeric: tabular-nums; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+  details summary { cursor: pointer; color: var(--muted); font-size: .85rem; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<script src="/sync.js"></script>
+<main>
+  <h1>Score calculator <span class="muted" style="font-weight:400;font-size:.9rem">one alliance · BIOBUZZ 2026-27</span></h1>
+
+  <div class="card">
+    <div class="total">
+      <div><div class="muted">Total</div><div class="big" id="total">0</div></div>
+      <div class="part"><span class="muted">Auto</span><b id="tAuto">0</b></div>
+      <div class="part"><span class="muted">Teleop</span><b id="tTele">0</b></div>
+      <div class="part"><span class="muted">Penalty credit</span><b id="tPen">0</b></div>
+      <div class="part"><span class="muted">Hive tips</span><b id="tTips">0</b></div>
+      <div class="part"><span class="muted">RP</span><b id="tRp">0</b></div>
+    </div>
+    <div class="rps" id="rps"></div>
+  </div>
+
+  <div class="grid">
+    <section class="card auto"><h2>Auto · 0:30</h2><div id="g-auto"></div></section>
+    <section class="card teleop"><h2>Teleop · 2:00</h2><div id="g-teleop"></div></section>
+    <section class="card pen"><h2>Fouls</h2><div id="g-pen"></div>
+      <p class="muted" style="font-size:.8rem;margin:10px 0 0">Fouls by the other alliance are credited to us. Ours are tracked but don't change our score.</p>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>Match</h2>
+    <div class="fields">
+      <label class="f">Match <input id="match" placeholder="Q12, practice 3…" maxlength="40"></label>
+      <label class="f">Event <input id="event" placeholder="League Meet 1" maxlength="60"></label>
+      <label class="f">Alliance <select id="alliance"><option value="red">Red</option><option value="blue">Blue</option></select></label>
+      <label class="f">Partner team <input id="partner" placeholder="team #" maxlength="20"></label>
+      <label class="f">Opponent score <input id="opp" type="number" min="0" inputmode="numeric" placeholder="for W/L/T"></label>
+      <label class="f">RP thresholds <select id="thresh"><option value="std">All other events (16 / 4 / 7)</option><option value="custom">Custom…</option></select></label>
+    </div>
+    <div class="fields" id="customThresh" hidden style="margin-top:10px">
+      <label class="f">SWARM: LEAVE + PARK points ≥ <input id="thSwarm" type="number" min="0" value="16"></label>
+      <label class="f">POLLINATOR 1: tips ≥ <input id="thP1" type="number" min="0" value="4"></label>
+      <label class="f">POLLINATOR 2: tips ≥ <input id="thP2" type="number" min="0" value="7"></label>
+    </div>
+    <div class="fields" style="margin-top:10px"><label class="f">Notes <textarea id="notes" maxlength="500" placeholder="what went well, what broke"></textarea></label></div>
+    <div class="actions" style="margin-top:14px">
+      <button class="btn go" id="save">Save match</button>
+      <button class="btn" id="clear">Clear</button>
+      <span class="muted" id="saveMsg"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="actions" style="justify-content:space-between;margin-bottom:10px">
+      <h2 style="margin:0">Match history</h2>
+      <div class="actions">
+        <select id="filter" class="btn small" style="font-weight:600"><option value="">All events</option></select>
+        <button class="btn small" id="csv">Download CSV</button>
+      </div>
+    </div>
+    <div class="stats" id="stats"></div>
+    <div class="tablewrap"><table>
+      <thead><tr><th>When</th><th>Match</th><th>Event</th><th>Auto</th><th>Teleop</th><th>Pen</th><th>Total</th><th>Tips</th><th>Opp</th><th>Result</th><th>RP</th><th>Notes</th><th></th></tr></thead>
+      <tbody id="hist"></tbody>
+    </table></div>
+    <p class="muted" id="histEmpty" style="margin:8px 0 0">No matches saved yet.</p>
+    <details style="margin-top:10px"><summary>Point values used</summary>
+      <p class="muted" style="font-size:.85rem">From the BIOBUZZ Game Manual, Table 10-2 (TU05): LEAVE 3 (auto) · PARK 5 (auto and end of match) · HIVE TIP 20 (auto or teleop) ·
+      POLLEN/NECTAR left in an upward CELL 2 · Bottom NECTAR bonus 5 per FLOWER · POLLEN/NECTAR in an owned FLOWER 2 · POLLEN/NECTAR in our GARDEN 1 ·
+      MINOR foul 5 / MAJOR foul 20 to the other alliance · WIN 3 RP, TIE 1 RP, plus SWARM / POLLINATOR 1 / POLLINATOR 2 at 1 RP each. Check Team Updates if values change.</p>
+    </details>
+  </section>
+</main>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+
+// key, group, label, hint, points each, max
+const ITEMS = [
+  ['leave',     'auto',   'LEAVE',              'robots off the wall at end of auto', 3, 2],
+  ['autoPark',  'auto',   'PARK',               'robots in the loading zone at end of auto', 5, 2],
+  ['autoTips',  'auto',   'HIVE TIPS',          'tips completed before teleop', 20, 30],
+  ['teleTips',  'teleop', 'HIVE TIPS',          'tips in teleop', 20, 30],
+  ['cell',      'teleop', 'Left in CELL',       'pollen + nectar in an upward cell at the end', 2, 56],
+  ['bottom',    'teleop', 'Bottom NECTAR bonus','flowers where our nectar is bottom-most', 5, 4],
+  ['flower',    'teleop', 'In owned FLOWERS',   'pollen + nectar in flowers we own (top nectar)', 2, 56],
+  ['garden',    'teleop', 'In our GARDEN',      'pollen + nectar in our garden', 1, 56],
+  ['telePark',  'teleop', 'PARK',               'robots in the loading zone at the end', 5, 2],
+  ['oppMinor',  'pen',    'Their MINOR fouls',  '+5 each to us', 5, 50],
+  ['oppMajor',  'pen',    'Their MAJOR fouls',  '+20 each to us', 20, 50],
+  ['ourMinor',  'pen',    'Our MINOR fouls',    '+5 each to them', 0, 50],
+  ['ourMajor',  'pen',    'Our MAJOR fouls',    '+20 each to them', 0, 50],
+];
+const FIELDS = ['match', 'event', 'alliance', 'partner', 'opp', 'notes', 'thresh', 'thSwarm', 'thP1', 'thP2'];
+const DRAFT = 'biobuzz-score-draft';
+let counts = Object.fromEntries(ITEMS.map(([k]) => [k, 0]));
+
+for (const [k, g, label, hint, , max] of ITEMS) {
+  const row = document.createElement('div');
+  row.className = 'item';
+  row.innerHTML = `<div class="what"></div>
+    <div class="step"><button type="button" data-d="-1" aria-label="minus">−</button><input type="number" min="0" max="${max}" inputmode="numeric" id="n-${k}"><button type="button" data-d="1" aria-label="plus">+</button></div>
+    <div class="sub" id="s-${k}"></div>`;
+  row.querySelector('.what').append(label, Object.assign(document.createElement('small'), { textContent: hint }));
+  row.querySelectorAll('button').forEach((b) => { b.onclick = () => setCount(k, counts[k] + Number(b.dataset.d), max); });
+  row.querySelector('input').oninput = (e) => setCount(k, Number(e.target.value) || 0, max, true);
+  $('g-' + g).appendChild(row);
+}
+
+function setCount(k, v, max, typing) {
+  counts[k] = Math.max(0, Math.min(max, Math.round(v)));
+  if (!typing) $('n-' + k).value = counts[k];
+  render();
+}
+
+const pts = (k) => counts[k] * ITEMS.find((i) => i[0] === k)[4];
+
+function compute() {
+  const auto = pts('leave') + pts('autoPark') + pts('autoTips');
+  const teleop = pts('teleTips') + pts('cell') + pts('bottom') + pts('flower') + pts('garden') + pts('telePark');
+  const penalty = pts('oppMinor') + pts('oppMajor');
+  const total = auto + teleop + penalty;
+  const tips = counts.autoTips + counts.teleTips;
+  const custom = $('thresh').value === 'custom';
+  const th = custom ? { swarm: +$('thSwarm').value, p1: +$('thP1').value, p2: +$('thP2').value } : { swarm: 16, p1: 4, p2: 7 };
+  const leavePark = pts('leave') + pts('autoPark') + pts('telePark');
+  const opp = $('opp').value === '' ? null : Number($('opp').value);
+  const result = opp === null ? null : total > opp ? 'W' : total === opp ? 'T' : 'L';
+  const rp = {
+    swarm: leavePark >= th.swarm,
+    p1: tips >= th.p1,
+    p2: tips >= th.p2,
+  };
+  const rpTotal = rp.swarm + rp.p1 + rp.p2 + (result === 'W' ? 3 : result === 'T' ? 1 : 0);
+  return { auto, teleop, penalty, total, tips, leavePark, th, opp, result, rp, rpTotal };
+}
+
+function render() {
+  const c = compute();
+  for (const [k] of ITEMS) {
+    const s = $('s-' + k);
+    const p = pts(k);
+    s.textContent = k.startsWith('our') ? (counts[k] ? counts[k] + '×' : '') : (p ? '+' + p : '0');
+    s.classList.toggle('on', p > 0 || (k.startsWith('our') && counts[k] > 0));
+    if (document.activeElement !== $('n-' + k)) $('n-' + k).value = counts[k];
+  }
+  $('total').textContent = c.total;
+  $('tAuto').textContent = c.auto;
+  $('tTele').textContent = c.teleop;
+  $('tPen').textContent = c.penalty;
+  $('tTips').textContent = c.tips;
+  $('tRp').textContent = c.rpTotal;
+  const chips = [
+    [`SWARM · ${c.leavePark}/${c.th.swarm} leave+park pts`, c.rp.swarm],
+    [`POLLINATOR 1 · ${c.tips}/${c.th.p1} tips`, c.rp.p1],
+    [`POLLINATOR 2 · ${c.tips}/${c.th.p2} tips`, c.rp.p2],
+  ];
+  if (c.result) chips.push([{ W: 'WIN +3', T: 'TIE +1', L: 'LOSS' }[c.result] + ` · ${c.total}–${c.opp}`, c.result !== 'L' ? true : 'lose']);
+  $('rps').innerHTML = '';
+  for (const [t, on] of chips) {
+    const s = document.createElement('span');
+    s.className = 'rp' + (on === true ? ' on' : on === 'lose' ? ' lose' : '');
+    s.textContent = t;
+    $('rps').appendChild(s);
+  }
+  $('customThresh').hidden = $('thresh').value !== 'custom';
+  saveDraft();
+}
+
+function saveDraft() {
+  try {
+    localStorage.setItem(DRAFT, JSON.stringify({ counts, fields: Object.fromEntries(FIELDS.map((f) => [f, $(f).value])) }));
+  } catch {}
+}
+function loadDraft() {
+  try {
+    const d = JSON.parse(localStorage.getItem(DRAFT) || 'null');
+    if (!d) return;
+    Object.assign(counts, d.counts || {});
+    for (const f of FIELDS) if (d.fields && d.fields[f] != null) $(f).value = d.fields[f];
+  } catch {}
+}
+for (const f of FIELDS) $(f).addEventListener('input', render);
+
+// Clear: two clicks, like the shot tracker.
+let clearArmed = null;
+$('clear').onclick = () => {
+  const b = $('clear');
+  if (!clearArmed) {
+    b.textContent = 'Click again to clear';
+    clearArmed = setTimeout(() => { clearArmed = null; b.textContent = 'Clear'; }, 3000);
+    return;
+  }
+  clearTimeout(clearArmed); clearArmed = null; b.textContent = 'Clear';
+  for (const k in counts) counts[k] = 0;
+  for (const f of ['match', 'partner', 'opp', 'notes']) $(f).value = '';
+  render();
+};
+
+// ---- save + history --------------------------------------------------------
+let history = [];
+
+async function api(method, url, body, retried) {
+  const r = await fetch(url, {
+    method,
+    headers: { 'Content-Type': 'application/json', 'X-Pin': localStorage.getItem('pin') || '' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (r.status === 403 && !retried) {
+    const p = prompt('Control PIN');
+    if (p !== null) { localStorage.setItem('pin', p); return api(method, url, body, true); }
+  }
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+
+$('save').onclick = async () => {
+  const c = compute();
+  const entry = {
+    at: new Date(window.Sync ? Sync.now() : Date.now()).toISOString(),
+    match: $('match').value.trim(), event: $('event').value.trim(), alliance: $('alliance').value,
+    partner: $('partner').value.trim(), notes: $('notes').value.trim(),
+    counts: { ...counts },
+    auto: c.auto, teleop: c.teleop, penalty: c.penalty, total: c.total, tips: c.tips,
+    opp: c.opp, result: c.result, rp: c.rpTotal, rpDetail: c.rp, thresholds: c.th,
+  };
+  try {
+    await api('POST', '/api/scores', entry);
+    $('saveMsg').textContent = `Saved ${entry.match || 'match'} (${c.total} pts) to data/scores.json`;
+    loadHistory();
+  } catch {
+    $('saveMsg').textContent = 'Save failed: is the server running?';
+  }
+};
+
+async function loadHistory() {
+  try { history = await (await fetch('/api/scores', { cache: 'no-store' })).json(); } catch { history = []; }
+  const events = [...new Set(history.map((h) => h.event).filter(Boolean))];
+  const f = $('filter'), keep = f.value;
+  f.innerHTML = '<option value="">All events</option>' + events.map(() => '<option></option>').join('');
+  events.forEach((e, i) => { f.options[i + 1].value = e; f.options[i + 1].textContent = e; });
+  f.value = events.includes(keep) ? keep : '';
+  renderHistory();
+}
+$('filter').onchange = renderHistory;
+
+const avg = (list, k) => list.length ? (list.reduce((n, h) => n + (h[k] || 0), 0) / list.length).toFixed(1) : '–';
+
+function renderHistory() {
+  const list = history.filter((h) => !$('filter').value || h.event === $('filter').value).slice().reverse();
+  $('histEmpty').hidden = list.length > 0;
+  const played = list.filter((h) => h.result);
+  const wins = played.filter((h) => h.result === 'W').length;
+  $('stats').innerHTML = '';
+  const stats = [
+    ['Matches', list.length],
+    ['Avg total', avg(list, 'total')],
+    ['Best', list.length ? Math.max(...list.map((h) => h.total)) : '–'],
+    ['Avg auto', avg(list, 'auto')],
+    ['Avg teleop', avg(list, 'teleop')],
+    ['Avg tips', avg(list, 'tips')],
+    ['Avg RP', avg(list, 'rp')],
+    ['Record', played.length ? `${wins}-${played.filter((h) => h.result === 'L').length}-${played.filter((h) => h.result === 'T').length}` : '–'],
+  ];
+  for (const [k, v] of stats) {
+    const d = document.createElement('div');
+    d.innerHTML = '<span class="muted"></span><b></b>';
+    d.firstChild.textContent = k; d.lastChild.textContent = v;
+    $('stats').appendChild(d);
+  }
+  const body = $('hist');
+  body.innerHTML = '';
+  for (const h of list) {
+    const tr = document.createElement('tr');
+    const when = new Date(h.at || h.savedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    const cells = [when, h.match, h.event, h.auto, h.teleop, h.penalty, h.total, h.tips, h.opp ?? '', h.result ?? '', h.rp, h.notes];
+    cells.forEach((v, i) => {
+      const td = document.createElement('td');
+      if (i === 1) {
+        const dot = document.createElement('span');
+        dot.className = 'dot'; dot.style.background = h.alliance === 'blue' ? 'var(--blue)' : 'var(--red)';
+        td.append(dot);
+      }
+      if (i === 6) td.style.fontWeight = '800';
+      if (i === 11) td.className = 'notes';
+      td.append(v == null ? '' : String(v));
+      tr.appendChild(td);
+    });
+    const td = document.createElement('td');
+    const x = document.createElement('button');
+    x.className = 'x'; x.textContent = '✕'; x.title = 'Delete';
+    x.onclick = async () => {
+      if (!confirm(`Delete ${h.match || 'this match'} (${h.total} pts) for everyone?`)) return;
+      try { await api('DELETE', '/api/scores/' + h.id); } catch {}
+      loadHistory();
+    };
+    td.appendChild(x); tr.appendChild(td);
+    body.appendChild(tr);
+  }
+}
+
+$('csv').onclick = () => {
+  const keys = ITEMS.map((i) => i[0]);
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = [['at', 'match', 'event', 'alliance', 'partner', 'auto', 'teleop', 'penalty', 'total', 'tips', 'opp', 'result', 'rp', ...keys, 'notes'].join(',')];
+  for (const h of history) {
+    lines.push([h.at, h.match, h.event, h.alliance, h.partner, h.auto, h.teleop, h.penalty, h.total, h.tips, h.opp, h.result, h.rp,
+      ...keys.map((k) => h.counts?.[k] ?? 0), h.notes].map(esc).join(','));
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], { type: 'text/csv' }));
+  a.download = 'scores_' + new Date().toISOString().slice(0, 10) + '.csv';
+  a.click();
+};
+
+// Another device saved or deleted a match: refresh the table.
+if (location.protocol !== 'file:') {
+  new EventSource('/events').addEventListener('scores', loadHistory);
+}
+
+loadDraft();
+render();
+loadHistory();
+</script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+node_modules/
+.DS_Store
+# timer mode + event list: per-machine runtime state
+data/timer.json
+data/cam/clips/
+data/backup.json

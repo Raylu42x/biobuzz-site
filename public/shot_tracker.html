@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BIOBUZZ Shot Tracker</title>
+<meta name="theme-color" content="#0d0c09">
+<link rel="stylesheet" href="/common.css">
+<!--
+  Shot Tracker: one key press per ball - in, which rim it hit (far / near / left / right: HOLD the key longer the
+  further off it was), an airball (missed the hive), a dud (barely left the robot), or a misfire (fired when nobody
+  was shooting) - stamped with the server computer's clock (served by server.js; opened as a file, this device's clock).
+  Export CSV (download) or Save to repo (logs/), then join_shots.py (robot repo) lines each press up with the ball in the
+  robot's log (distance, angle, RPM). Still works opened straight from disk, minus Save to repo.
+-->
+<style>
+  /* Same dark honey look as the timer. Key colors keep their meaning (green = in, red = long, ...). */
+  :root {
+    --bg: #0d0c09; --panel: #181610; --text: #f4efe2; --muted: #8d8570; --line: #2d2a20; --honey: #ffc72c;
+    --hit: #1f9d55; --over: #d6336c; --under: #e8890c; --side: #2a7de1; --dud: #6b6656; --airball: #7c3aed; --misfire: #3a372c;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
+  body::before { /* faint honeycomb, same as the timer */
+    content: ""; position: fixed; inset: 0; pointer-events: none; opacity: .5; z-index: -1;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='100'%3E%3Cpath d='M28 66L0 50V16L28 0l28 16v34zM28 100L0 84V66m56 18L28 100' fill='none' stroke='%23211e15' stroke-width='2'/%3E%3C/svg%3E");
+  }
+  header { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0; font-size: 1.1rem; font-weight: 800; letter-spacing: .14em; color: var(--honey); }
+  .muted { color: var(--muted); }
+  .spacer { flex: 1; }
+  button { font: inherit; font-weight: 700; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 14px; cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  #saveRepo { background: var(--honey); color: #1a1500; border-color: var(--honey); }
+  input { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .keys { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  @media (max-width: 720px) { .keys { grid-template-columns: repeat(2, 1fr); } }
+  .key { position: relative; overflow: hidden; border: none; border-radius: 14px; padding: 18px 8px; color: #fff; font-size: 18px; font-weight: 800; letter-spacing: .04em; text-align: center; touch-action: none; user-select: none; }
+  .key small { display: block; font-weight: 400; font-size: 12px; opacity: 0.9; margin-top: 4px; }
+  .key:active, .key.flash { transform: scale(0.96); filter: brightness(1.2); }
+  .key .fill { position: absolute; left: 0; bottom: 0; height: 6px; width: 0; background: rgba(255, 255, 255, 0.85); }
+  .key .size { position: absolute; top: 6px; right: 8px; font-size: 12px; font-weight: 700; }
+  .hit { background: var(--hit); } .over { background: var(--over); } .under { background: var(--under); }
+  .left, .right { background: var(--side); } .dud { background: var(--dud); } .airball { background: var(--airball); } .misfire { background: var(--misfire); }
+  #clear.armed { background: var(--over); color: #fff; border-color: var(--over); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+  .big { font-family: "SF Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace; font-size: 40px; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--honey); }
+  .row { display: flex; flex-wrap: wrap; gap: 16px; align-items: baseline; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; font-size: 13px; }
+  .tablewrap { overflow-x: auto; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { padding: 2px 9px; border-radius: 10px; color: #fff; font-size: 13px; }
+  .current { outline: 2px solid var(--honey); outline-offset: -2px; }
+  .card h2 { margin: 0 0 8px; font-size: .85rem; letter-spacing: .2em; text-transform: uppercase; color: var(--muted); }
+  .card a { color: var(--honey); }
+  #saved:empty::after { content: "No logs saved yet."; color: var(--muted); }
+</style>
+</head>
+<body>
+<script src="/sync.js"></script>
+<header>
+  <h1>BIOBUZZ Shot Tracker</h1>
+  <span class="muted" id="clock"></span>
+  <span class="spacer"></span>
+  <label>Spot <input id="label" size="18" placeholder="e.g. 45° 59 in 2650"></label>
+  <button id="newSpot" title="N">New spot (N)</button>
+  <button id="undo" title="Backspace">Undo (⌫)</button>
+  <button id="export">Export CSV</button>
+  <button id="saveRepo">Save to repo</button>
+  <button id="clear">Clear</button>
+</header>
+<main>
+  <div class="keys">
+    <button class="key hit" data-o="hit">IN<small>H or Space</small></button>
+    <button class="key over" data-o="over">FAR RIM<small>long · hold ↑</small></button>
+    <button class="key under" data-o="under">NEAR RIM<small>short · hold ↓</small></button>
+    <button class="key airball" data-o="airball">AIRBALL<small>missed the hive · A</small></button>
+    <button class="key left" data-o="left">LEFT RIM<small>hold ←</small></button>
+    <button class="key right" data-o="right">RIGHT RIM<small>hold →</small></button>
+    <button class="key dud" data-o="dud">DUD<small>barely left · D</small></button>
+    <button class="key misfire" data-o="misfire">MISFIRE<small>fired, nobody shooting · M</small></button>
+  </div>
+  <p class="muted" style="margin:0"><b>Rim keys: hold for how far off.</b> Tap = <b>close</b> (just off the rim) ·
+    hold ~½ s = <b>off</b> · hold 1+ s = <b>way off</b>. The bar on the key fills while you hold.</p>
+  <div class="card row">
+    <div><div class="muted">This spot</div><div class="big" id="spotPct">-</div><div class="muted" id="spotCount"></div></div>
+    <div><div class="muted">Whole session</div><div class="big" id="allPct">-</div><div class="muted" id="allCount"></div></div>
+    <div style="flex:1;min-width:240px"><div class="muted">Last balls (newest last)</div><div class="chips" id="last"></div></div>
+  </div>
+  <div class="card tablewrap">
+    <table>
+      <thead><tr><th>Spot</th><th>Label</th><th>Balls</th><th>In</th><th>%</th><th>Far rim</th><th>Near rim</th><th>Left</th><th>Right</th><th>Way off</th><th>Airball</th><th>Dud</th><th>Misfire</th></tr></thead>
+      <tbody id="spots"></tbody>
+    </table>
+  </div>
+  <div class="card" id="savedCard">
+    <h2>Saved in the repo <span class="muted" style="font-weight:400">(logs/)</span></h2>
+    <div class="tablewrap"><table><tbody id="saved"></tbody></table></div>
+  </div>
+  <p class="muted">Press a key for every ball, in order, as soon as you see where it went. Each press is stamped with the
+    server computer's clock (so a phone's presses match too); <b>Export CSV</b> downloads to this device, <b>Save to repo</b>
+    writes it to <code>logs/</code> on the server, and <code>join_shots.py</code> (robot repo) matches each press to the ball in the robot's log
+    (distance, angle, RPM). Misfires don't count in the % (nobody was shooting). Everything is kept in this browser
+    until you press Clear.</p>
+</main>
+<script>
+"use strict";
+const NAMES = {hit: "IN", over: "FAR", under: "NEAR", left: "LEFT", right: "RIGHT", airball: "AIR", dud: "DUD", misfire: "MISFIRE"};
+const KEYS = {"h": "hit", " ": "hit", "ArrowUp": "over", "ArrowDown": "under", "ArrowLeft": "left", "ArrowRight": "right",
+              "a": "airball", "d": "dud", "m": "misfire"};
+const RIMS = new Set(["over", "under", "left", "right"]);   // these get a "how far off" from how long they're held
+const OFF_MS = 400, WAY_OFF_MS = 1200;                       // tap < 0.4 s = close, < 1.2 s = off, longer = way off
+const SIZE_NAMES = {close: "close", off: "off", far: "way off"};
+let shots = [], spot = 1, labels = {1: ""};
+const now = () => (window.Sync ? Sync.now() : Date.now());   // server clock when served, else this device's
+const holding = {};   // key / pointer -> the rim press being held
+
+function save() { try { localStorage.setItem("biobuzz-shots", JSON.stringify({shots, spot, labels})); } catch (e) {} }
+function load() {
+  try {
+    const s = JSON.parse(localStorage.getItem("biobuzz-shots") || "null");
+    if (s) { shots = s.shots || []; spot = s.spot || 1; labels = s.labels || {1: ""}; }
+  } catch (e) {}
+}
+
+function sizeOf(ms) { return ms < OFF_MS ? "close" : ms < WAY_OFF_MS ? "off" : "far"; }
+function shotsTaken(list) { return list.filter(s => s.outcome !== "misfire"); }
+
+// The press is stamped when the key goes DOWN (that's what join_shots matches); letting go only sets how far off.
+function press(o, id) {
+  const shot = {ms: now(), spot, outcome: o};
+  if (RIMS.has(o)) shot.miss = "close";
+  shots.push(shot);
+  const b = document.querySelector(`.key[data-o="${o}"]`);
+  b.classList.add("flash"); setTimeout(() => b.classList.remove("flash"), 120);
+  if (RIMS.has(o)) {
+    const start = performance.now();
+    const fill = b.querySelector(".fill"), tag = b.querySelector(".size");
+    const tick = () => {
+      const ms = performance.now() - start;
+      fill.style.width = Math.min(100, 100 * ms / WAY_OFF_MS) + "%";
+      tag.textContent = SIZE_NAMES[sizeOf(ms)];
+    };
+    tick();
+    holding[id] = {shot, start, fill, tag, timer: setInterval(tick, 50)};
+  }
+  save(); render();
+}
+function release(id) {
+  const h = holding[id];
+  if (!h) return;
+  delete holding[id];
+  clearInterval(h.timer);
+  const ms = Math.round(performance.now() - h.start);
+  h.shot.hold_ms = ms;
+  h.shot.miss = sizeOf(ms);
+  setTimeout(() => { h.fill.style.width = "0"; h.tag.textContent = ""; }, 400);
+  save(); render();
+}
+function undo() { shots.pop(); save(); render(); }
+function newSpot() { spot++; labels[spot] = ""; document.getElementById("label").value = ""; save(); render(); }
+
+function pct(list) {
+  const t = shotsTaken(list);
+  return t.length ? Math.round(100 * t.filter(s => s.outcome === "hit").length / t.length) + "%" : "-";
+}
+function color(o) { return getComputedStyle(document.documentElement).getPropertyValue("--" + (o === "left" || o === "right" ? "side" : o)); }
+
+function render() {
+  const here = shots.filter(s => s.spot === spot);
+  document.getElementById("spotPct").textContent = pct(here);
+  document.getElementById("spotCount").textContent = `${here.filter(s => s.outcome === "hit").length} of ${shotsTaken(here).length} in · spot ${spot}`;
+  document.getElementById("allPct").textContent = pct(shots);
+  const mis = shots.length - shotsTaken(shots).length;
+  document.getElementById("allCount").textContent = `${shots.filter(s => s.outcome === "hit").length} of ${shotsTaken(shots).length} in`
+    + (mis ? ` · ${mis} misfire${mis > 1 ? "s" : ""}` : "");
+  const last = document.getElementById("last");
+  last.innerHTML = "";
+  for (const s of shots.slice(-24)) {
+    const c = document.createElement("span");
+    c.className = "chip"; c.style.background = color(s.outcome);
+    c.textContent = NAMES[s.outcome] + (s.miss && s.miss !== "close" ? " · " + SIZE_NAMES[s.miss] : "");
+    last.appendChild(c);
+  }
+  const body = document.getElementById("spots");
+  body.innerHTML = "";
+  for (let k = spot; k >= 1; k--) {
+    const l = shots.filter(s => s.spot === k);
+    if (!l.length && k !== spot) continue;
+    const n = o => l.filter(s => s.outcome === o).length;
+    const tr = document.createElement("tr");
+    if (k === spot) tr.className = "current";
+    const cells = [k, labels[k] || "", shotsTaken(l).length, n("hit"), pct(l), n("over"), n("under"), n("left"), n("right"),
+                   l.filter(s => s.miss === "far").length, n("airball"), n("dud"), n("misfire")];
+    for (const v of cells) { const td = document.createElement("td"); td.textContent = v; tr.appendChild(td); }
+    body.appendChild(tr);
+  }
+  document.getElementById("label").value = labels[spot] || "";
+}
+
+function csvText() {
+  const lines = ["epoch_ms,time,spot,label,outcome,miss,hold_ms"];
+  for (const s of shots) {
+    const label = (labels[s.spot] || "").replace(/[",\n]/g, " ");
+    lines.push(`${s.ms},${new Date(s.ms).toISOString()},${s.spot},"${label}",${s.outcome},${s.miss || ""},${s.hold_ms ?? ""}`);
+  }
+  return lines.join("\n") + "\n";
+}
+// Named after the first ball, so saving the same session twice overwrites instead of piling up copies.
+function csvName() {
+  const t = shots.length ? shots[0].ms : now();
+  return "shots_" + new Date(t).toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".csv";
+}
+function exportCsv() {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csvText()], {type: "text/csv"}));
+  a.download = csvName();
+  a.click();
+}
+async function saveToRepo() {
+  const b = document.getElementById("saveRepo");
+  if (!shots.length) { flashButton(b, "Nothing to save"); return; }
+  try {
+    const r = await fetch("/api/logs", {method: "POST", headers: {"Content-Type": "application/json"},
+                                        body: JSON.stringify({name: csvName(), content: csvText()})});
+    const j = await r.json();
+    flashButton(b, r.ok ? "Saved " + j.path : "Save failed");
+  } catch (e) { flashButton(b, "Server not reachable"); }
+  loadSaved();
+}
+function flashButton(b, text) {
+  b.textContent = text;
+  clearTimeout(b._t);
+  b._t = setTimeout(() => { b.textContent = "Save to repo"; }, 3000);
+}
+async function loadSaved() {
+  const body = document.getElementById("saved");
+  try {
+    const list = await (await fetch("/api/logs", {cache: "no-store"})).json();
+    body.innerHTML = "";
+    for (const f of list) {
+      const tr = document.createElement("tr");
+      const a = document.createElement("a");
+      a.href = "/logs/" + encodeURIComponent(f.name); a.textContent = f.name;
+      const cells = [a, new Date(f.modified).toLocaleString(), (f.size / 1024).toFixed(1) + " KB"];
+      for (const v of cells) { const td = document.createElement("td"); td.append(v); tr.appendChild(td); }
+      body.appendChild(tr);
+    }
+  } catch (e) { document.getElementById("savedCard").hidden = true; }
+}
+
+document.querySelectorAll(".key").forEach(b => {
+  b.insertAdjacentHTML("beforeend", '<span class="fill"></span><span class="size"></span>');
+  b.addEventListener("pointerdown", (e) => { e.preventDefault(); b.setPointerCapture(e.pointerId); press(b.dataset.o, "p" + e.pointerId); });
+  b.addEventListener("pointerup", (e) => release("p" + e.pointerId));
+  b.addEventListener("pointercancel", (e) => release("p" + e.pointerId));
+});
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT") { if (e.key === "Enter") e.target.blur(); return; }
+  if (e.repeat) { if (KEYS[e.key]) e.preventDefault(); return; }   // a held key repeats: still the same ball
+  if (e.key === "Backspace" || e.key === "z") { e.preventDefault(); undo(); return; }
+  if (e.key === "n") { newSpot(); return; }
+  const o = KEYS[e.key];
+  if (o) { e.preventDefault(); press(o, "k" + e.key); }
+});
+document.addEventListener("keyup", (e) => release("k" + e.key));
+window.addEventListener("blur", () => Object.keys(holding).forEach(release));   // let go of everything if the window loses focus
+document.getElementById("undo").onclick = undo;
+document.getElementById("newSpot").onclick = newSpot;
+document.getElementById("export").onclick = exportCsv;
+document.getElementById("saveRepo").onclick = saveToRepo;
+if (location.protocol === "file:") { document.getElementById("saveRepo").hidden = true; document.getElementById("savedCard").hidden = true; }
+// Clear: two clicks, no pop-up (a "Cancel" that did nothing was confusing, and some browsers block pop-ups).
+let clearArmed = null;
+document.getElementById("clear").onclick = () => {
+  const b = document.getElementById("clear");
+  if (!clearArmed) {
+    b.textContent = `Click again to clear ${shots.length} balls`;
+    b.classList.add("armed");
+    clearArmed = setTimeout(() => { clearArmed = null; b.textContent = "Clear"; b.classList.remove("armed"); }, 3000);
+    return;
+  }
+  clearTimeout(clearArmed);
+  clearArmed = null;
+  b.textContent = "Clear";
+  b.classList.remove("armed");
+  shots = []; spot = 1; labels = {1: ""}; save(); render();
+};
+document.getElementById("label").addEventListener("input", (e) => { labels[spot] = e.target.value; save(); render(); });
+setInterval(() => { document.getElementById("clock").textContent = new Date(now()).toLocaleTimeString(); }, 500);
+load(); render();
+if (location.protocol !== "file:") loadSaved();
+</script>
+</body>
+</html>
