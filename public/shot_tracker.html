@@ -70,7 +70,7 @@
   <button id="newSpot" title="N">New spot (N)</button>
   <button id="undo" title="Backspace">Undo (⌫)</button>
   <button id="export">Export CSV</button>
-  <button id="saveRepo">Save to repo</button>
+  <button id="saveRepo" class="server-only">Save to repo</button>
   <button id="clear">Clear</button>
 </header>
 <main>
@@ -97,7 +97,7 @@
       <tbody id="spots"></tbody>
     </table>
   </div>
-  <div class="card" id="savedCard">
+  <div class="card server-only" id="savedCard">
     <h2>Saved in the repo <span class="muted" style="font-weight:400">(logs/)</span></h2>
     <div class="tablewrap"><table><tbody id="saved"></tbody></table></div>
   </div>

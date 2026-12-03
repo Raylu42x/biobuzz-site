@@ -291,7 +291,7 @@ $('save').onclick = async () => {
   };
   try {
     await api('POST', '/api/scores', entry);
-    $('saveMsg').textContent = `Saved ${entry.match || 'match'} (${c.total} pts) to data/scores.json`;
+    $('saveMsg').textContent = `Saved ${entry.match || 'match'} (${c.total} pts) ${window.BIOBUZZ_STATIC ? 'in this browser (Download CSV to keep it)' : 'to data/scores.json'}`;
     loadHistory();
   } catch {
     $('saveMsg').textContent = 'Save failed: is the server running?';

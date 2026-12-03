@@ -6,7 +6,7 @@
   const LINKS = [['/timer', 'Timer'], ['/shot-tracker', 'Shot tracker'], ['/shot-tracker-v2', 'Tracker v2'], ['/score', 'Score'], ['/cam', 'Camera'], ['/cam-review', 'Cam review'], ['/split', 'Split screen'], ['/data', 'Logs & data']];
   // inside the split screen (/split shows two pages in frames): no nav bar, and fullscreen is the split page's job
   let embedded = false;
-  try { embedded = window.self !== window.top && window.parent.location.pathname === '/split'; } catch {}
+  try { embedded = window.self !== window.top && /^\/split(\.html)?$/.test(window.parent.location.pathname); } catch {}
   if (embedded) document.documentElement.classList.add('embed');
   else {
     const nav = document.createElement('div');

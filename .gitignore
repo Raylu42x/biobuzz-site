@@ -4,3 +4,4 @@ node_modules/
 data/timer.json
 data/cam/clips/
 data/backup.json
+_site/

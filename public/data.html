@@ -62,10 +62,11 @@
       <a class="btn go" id="zip" href="/api/export.zip">Download all (.zip)</a>
       <label class="chk"><input type="checkbox" id="withClips"> include camera clips (<span id="clipSize2">-</span>)</label>
     </div>
-    <p class="muted msg">One zip of <code>logs/</code> and <code>data/</code>. Works from any phone or laptop on the same network: open this page there and tap the button.</p>
+    <p class="muted msg server-only">One zip of <code>logs/</code> and <code>data/</code>. Works from any phone or laptop on the same network: open this page there and tap the button.</p>
+    <p class="muted msg static-only">Online version: everything you save is kept only in this browser on this device. Download the zip (or each page's CSV) to keep it or move it to the team computer.</p>
   </div>
 
-  <div class="card">
+  <div class="card server-only">
     <h2>Backup folder</h2>
     <p class="muted msg" style="margin-top:0">After every save, the site copies <code>logs/</code> and <code>data/</code> into <code>&lt;folder&gt;\BIOBUZZ data</code>.
       Pick a OneDrive, Google Drive or Dropbox folder and the logs sync to the cloud by themselves; a USB stick works too. It only adds and updates files, it never deletes.</p>

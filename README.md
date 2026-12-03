@@ -55,6 +55,21 @@ no-screen laptop on the TV. `scripts/windows/` has `start-site.bat` (server in a
 `start-site-hidden.vbs`, `open-tv.bat` (Edge fullscreen on `/split`) and `install-autostart.ps1` (Startup shortcuts,
 optional firewall rule and power settings).
 
+### Online version (GitHub Pages)
+
+**https://ftc.kervian.com** runs the same pages with no server, for trying the tools or using one on a single
+device. `scripts/build-pages.js` copies each page to its URL and adds `public/static.js`, which answers the pages'
+server calls inside the browser. `.github/workflows/pages.yml` builds and publishes it on every push to `main`.
+- Everything saves **only in that browser on that device** (localStorage; camera clips in IndexedDB). Nothing is
+  uploaded.
+- Data gets out **only as downloads**: each page's CSV export, and one zip of everything on **Logs & data**. The
+  "Save to repo" buttons, saved-file lists and backup folder are hidden there.
+- The timer stays in step between tabs and both sides of the split screen on one device, but **not between devices**.
+- The camera works there too (the site is HTTPS), with the camera plugged into the device showing `/cam`.
+
+Domain: `CNAME` holds `ftc.kervian.com`. In Cloudflare DNS, `ftc` is a CNAME to `raylu42x.github.io`. Leave it
+**DNS only (grey cloud)** until GitHub has issued the HTTPS certificate; after that, proxied with SSL "Full" works.
+
 ## Camera shot tracker
 
 Why it's built this way, the camera options and what's next: [`CV_PLAN.md`](CV_PLAN.md).
@@ -130,6 +145,10 @@ public/score.html         score calculator
 public/sync.js            shared nav bar + server clock (Sync.now()); no nav and shared fullscreen inside /split
 scripts/windows/          start / autostart scripts for the Windows TV laptop (see WINDOWS_SETUP.md)
 WINDOWS_SETUP.md          setup brief for the Windows TV laptop
+public/static.js          online version only: stands in for the server inside the browser
+scripts/build-pages.js    builds the online version into _site/ (GitHub Pages)
+.github/workflows/pages.yml  publishes it to ftc.kervian.com on every push to main
+CNAME                     the online version's domain
 CV_PLAN.md                camera tracking plan: decisions, hardware, status, next steps
 public/common.css         nav bar styles (every page uses the timer's dark honey look)
 ```
@@ -195,6 +214,11 @@ If a Team Update changes the values, edit `ITEMS` and `compute()` in `public/sco
   nothing to install.
 - **The TV opens in an Edge app window with its own profile, not `--kiosk`.** Edge kiosk mode is InPrivate, so it
   would forget the camera permission and the page settings on every boot.
+
+- **The online version reuses the real pages with a browser-side stand-in for the server**, not a separate copy.
+  `static.js` answers the same `/api` calls from browser storage, so every page keeps one copy of its code and any fix
+  shows up in both versions. Data leaves only as CSV and zip downloads: there's no account or cloud database to run,
+  and the team's real logs stay on the team computer.
 
 ## License
 

@@ -272,7 +272,7 @@ function elapsed() {
 
 function connect() {
   const es = new EventSource('/events');
-  es.onopen = () => { $('dot').classList.add('on'); $('connText').textContent = 'synced'; };
+  es.onopen = () => { $('dot').classList.add('on'); $('connText').textContent = window.BIOBUZZ_STATIC ? 'this device' : 'synced'; };
   es.onerror = () => { $('dot').classList.remove('on'); $('connText').textContent = 'reconnecting'; };
   es.onmessage = (m) => {
     const next = JSON.parse(m.data);

@@ -9,3 +9,6 @@
 .sitenav a:not(.home):hover { color: #f4efe2; background: #181610; }
 .sitenav a[aria-current="page"] { color: #1a1500; background: #ffc72c; }
 body.display .sitenav { display: none; }
+
+/* online (static) version only, see static.js; static.js hides .server-only there */
+html:not(.static) .static-only { display: none !important; }
